@@ -49,6 +49,8 @@ pub enum Job {
     Read(crate::reading::Request),
     Voices(crate::reading::voices::Request, Sender<Job>),
     VoiceResult(crate::reading::voices::ResultMessage),
+    #[cfg(target_os = "macos")]
+    SystemVoices(Vec<crate::tts::TtsVoice>),
     ReadUsage(voicex_core::storage::TtsCounters),
     Style(&'static str),
     SetInput(inputs::Edit, Option<inputs::FormWrites>),
@@ -681,11 +683,17 @@ pub fn worker(
                         send(Event::Failed(id, tr("无法读取听写设置").into()));
                     }
                 }
-                Job::Read(request) => request.start(bus.clone(), prefs.as_ref().ok().cloned()),
+                Job::Read(request) => request.start(
+                    bus.clone(),
+                    prefs.as_ref().ok().cloned(),
+                    voices.snapshot(prefs.as_ref().ok(), db.as_ref().ok()),
+                ),
                 Job::Voices(request, jobs) => {
                     voices.start(request, &bus, prefs.as_ref().ok(), db.as_ref().ok(), jobs);
                 }
                 Job::VoiceResult(result) => voices.finish(result, &bus, db.as_ref().ok()),
+                #[cfg(target_os = "macos")]
+                Job::SystemVoices(items) => voices.replace_system_voices(items),
                 Job::ReadUsage(delta) => {
                     if let Ok(db) = &db {
                         match db

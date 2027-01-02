@@ -79,9 +79,49 @@ pub struct ResultMessage {
 #[derive(Default)]
 pub struct Catalog {
     pending: HashMap<Scope, (u64, Engine)>,
+    // One active catalogue. The worker only reads SQLite on a scope change.
+    active: Option<(String, Snapshot)>,
 }
 
+pub type Snapshot = std::sync::Arc<std::sync::OnceLock<Vec<TtsVoice>>>;
 impl Catalog {
+    // Installed voices can change while the app is running. Replace the snapshot
+    // on a successful settings refresh without mutating an in-flight read.
+    #[cfg(target_os = "macos")]
+    pub fn replace_system_voices(&mut self, items: Vec<TtsVoice>) {
+        self.active = Some((
+            Engine::System.id().into(),
+            std::sync::Arc::new(std::sync::OnceLock::from(items)),
+        ));
+    }
+
+    pub fn snapshot(&mut self, settings: Option<&AppSettings>, db: Option<&Database>) -> Snapshot {
+        let Some(s) = settings else {
+            return Snapshot::default();
+        };
+        let scope = Query::from_settings(s).map(|q| q.scope());
+        let key = scope
+            .map(|sc| sc.fingerprint())
+            .unwrap_or_else(|| crate::tts::voice::translate_voice_key(s));
+        if let Some((last, rows)) = &self.active
+            && last == &key
+        {
+            return rows.clone();
+        }
+        let rows = Snapshot::default();
+        if let (Some(db), Some(sc)) = (db, scope) {
+            match Entry::read(db, sc) {
+                Ok(Some(entry)) => {
+                    let _ = rows.set(entry.voices);
+                }
+                Err(err) => log::warn!("Cannot read voice cache: {err}"),
+                _ => (),
+            }
+        }
+        self.active = Some((key, rows.clone()));
+        rows
+    }
+
     pub fn start(
         &mut self,
         request: Request,
@@ -171,6 +211,13 @@ impl Catalog {
         let result = update
             .result
             .map(|voices| {
+                if self
+                    .active
+                    .as_ref()
+                    .is_some_and(|(k, _)| *k == update.scope.fingerprint())
+                {
+                    self.active = None;
+                }
                 let entry = Entry {
                     fetched: chrono::Utc::now().timestamp(),
                     voices,
@@ -217,10 +264,26 @@ mod tests {
 
     fn rows() -> Vec<TtsVoice> {
         vec![TtsVoice {
+            secondary: Vec::new(),
             id: "one".into(),
             name: "One".into(),
             language: "en-US".into(),
         }]
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn refreshing_installed_voices_only_changes_future_reads() {
+        let s = AppSettings {
+            tts_provider_type: Engine::System.id().into(),
+            ..Default::default()
+        };
+        let mut catalog = Catalog::default();
+        let old = catalog.snapshot(Some(&s), None);
+        old.set(vec![]).unwrap();
+        catalog.replace_system_voices(rows());
+        assert_eq!(catalog.snapshot(Some(&s), None).get(), Some(&rows()));
+        assert!(old.get().unwrap().is_empty());
     }
 
     #[test]

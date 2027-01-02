@@ -10,10 +10,11 @@ use crate::tts::{AppSettings, TtsBackend, TtsRequest, aliyun, volcengine::SeedTt
 use std::sync::Arc;
 use voicex_core::settings::DeepgramTtsModel;
 
-pub(super) fn preview_sample(language: &str) -> &'static str {
+pub fn preview_sample(language: &str) -> &'static str {
     match language {
         "zh" => "你好，这是一段语音合成测试。",
         "yue" => "你好，聽日下晝三點開會，記得準時到。",
+        "ar" => "مرحباً. سيبدأ الاجتماع غداً الساعة الثالثة بعد الظهر.",
         "bg" => "Здравейте. Срещата е утре в три следобед.",
         "bn" => "নমস্কার। আগামীকাল বিকেল তিনটায় সভা হবে।",
         "ca" => "Bon dia. La reunió és demà a les tres de la tarda.",
@@ -41,7 +42,8 @@ pub(super) fn preview_sample(language: &str) -> &'static str {
         "sv" => "Hej. Mötet är i morgon klockan tre på eftermiddagen.",
         "ta" => "வணக்கம். நாளை பிற்பகல் மூன்று மணிக்குக் கூட்டம் நடைபெறும்.",
         "te" => "నమస్కారం. రేపు మధ్యాహ్నం మూడు గంటలకు సమావేశం ఉంది.",
-        "tl" => "Magandang umaga. Bukas ang pulong natin sa alas tres ng hapon.",
+        "th" => "สวัสดีครับ พรุ่งนี้มีประชุมตอนบ่ายสามโมง",
+        "tl" | "fil" => "Magandang umaga. Bukas ang pulong natin sa alas tres ng hapon.",
         "tr" => "Merhaba. Toplantı yarın öğleden sonra saat üçte.",
         "uk" => "Добрий день. Зустріч відбудеться завтра о третій годині дня.",
         "ur" => "السلام علیکم۔ کل سہ پہر تین بجے اجلاس ہوگا۔",
@@ -62,12 +64,33 @@ pub fn cloud_backend(
     provider: &str,
     settings: Option<&AppSettings>,
 ) -> Option<Arc<dyn TtsBackend>> {
+    cloud_backend_for_language(provider, settings, None)
+}
+
+/// Pass a known output locale without changing persistent voice settings.
+pub fn cloud_backend_for_language(
+    provider: &str,
+    settings: Option<&AppSettings>,
+    locale: Option<&str>,
+) -> Option<Arc<dyn TtsBackend>> {
+    let language = locale.map(super::reading::speech_language);
     Some(match provider {
         PROVIDER_EDGE => Arc::new(EdgeBackend::new()),
-        PROVIDER_VOLCENGINE => Arc::new(VolcengineBackend::new(VolcengineConfig::from_settings(
-            settings?,
-        ))),
-        PROVIDER_ALIYUN => Arc::new(AliyunBackend::new(AliyunConfig::from_settings(settings?))),
+        PROVIDER_VOLCENGINE => {
+            let mut config = VolcengineConfig::from_settings(settings?);
+            if let Some(code) = language {
+                config.language = code.to_owned();
+            }
+            Arc::new(VolcengineBackend::new(config))
+        }
+        PROVIDER_ALIYUN => {
+            let mut backend = AliyunBackend::new(AliyunConfig::from_settings(settings?));
+            backend.language = language
+                .and_then(|l| super::qwen_mlx::LANGUAGES.iter().find(|v| v.code == l))
+                .map(|v| v.name)
+                .unwrap_or("Auto");
+            Arc::new(backend)
+        }
         PROVIDER_DEEPSEEK => Arc::new(DeepSeekBackend::new(
             settings?.speech_key("tts:deepseek").into(),
         )),
@@ -150,7 +173,7 @@ macro_rules! selected_voice {
 }
 
 /// Reading and preview use the same active voice.
-pub(super) fn provider_voice(settings: &AppSettings) -> &str {
+pub fn provider_voice(settings: &AppSettings) -> &str {
     selected_voice!(settings, &)
 }
 
@@ -169,10 +192,16 @@ pub fn translate_voice_key(settings: &AppSettings) -> String {
         && settings.deepgram_tts_model == DeepgramTtsModel::Flux
     {
         format!("{PROVIDER_DEEPGRAM}:{}", settings.deepgram_tts_model.id())
-    } else if settings.tts_provider_type == PROVIDER_ALIYUN {
-        format!("{}:{}", PROVIDER_ALIYUN, settings.aliyun_tts_model)
     } else {
-        settings.tts_provider_type.clone()
+        let provider = settings.tts_provider_type.as_str();
+        let model = match provider {
+            PROVIDER_ALIYUN => &settings.aliyun_tts_model,
+            PROVIDER_OPENAI => &settings.openai_tts_model,
+            PROVIDER_GEMINI => &settings.gemini_tts_model,
+            super::qwen_mlx::PROVIDER => &settings.qwen_tts_model,
+            _ => return provider.to_owned(),
+        };
+        format!("{provider}:{model}")
     }
 }
 

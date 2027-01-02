@@ -50,6 +50,7 @@ pub fn list_voices(model: SeedTtsModel) -> Vec<TtsVoice> {
         .speakers()
         .iter()
         .map(|[id, name, language]| TtsVoice {
+            secondary: Vec::new(),
             id: id.to_string(),
             name: name.to_string(),
             language: language.to_string(),
@@ -59,6 +60,7 @@ pub fn list_voices(model: SeedTtsModel) -> Vec<TtsVoice> {
 
 #[derive(Clone)]
 pub struct VolcengineConfig {
+    pub language: String,
     pub api_key: String,
     legacy_app_id: Option<String>,
     pub resource_id: String,
@@ -92,6 +94,7 @@ impl VolcengineConfig {
 
     pub fn from_settings(settings: &crate::tts::AppSettings) -> Self {
         Self {
+            language: "auto".into(),
             api_key: settings.volc_tts_api_key.clone(),
             legacy_app_id: settings
                 .services
@@ -415,10 +418,17 @@ async fn stream_audio(
                 if subtitles { captions } else { None },
             )
         };
-        let result = send(captions.is_some()).await;
+        let subtitles = captions.is_some()
+            && !(config.model == SeedTtsModel::V3
+                && matches!(config.language.as_str(), "da" | "fi" | "sv" | "yue"));
+        if !subtitles && let Some(feed) = captions {
+            feed.place(&[], true);
+        }
+        let result = send(subtitles).await;
         // Auto language detection can reject subtitles for an otherwise valid
         // voice. Only resend on that explicit rejection, before any audio.
-        if let Some(captions) = captions
+        if subtitles
+            && let Some(captions) = captions
             && let Err(e) = &result
             && !e.audio_emitted
             && unsupported_subtitles(&e.detail)

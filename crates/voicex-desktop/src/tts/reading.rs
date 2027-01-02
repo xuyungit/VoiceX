@@ -232,11 +232,23 @@ impl ReadingPhase {
 
 pub const PROVIDER_EDGE: &str = "edge";
 
+pub fn speech_language(locale: &str) -> &str {
+    locale.split(['-', '_']).next().unwrap_or_default()
+}
+
 /// A blank per-provider override follows the normal reading voice.
 pub fn translation_voice<'a>(settings: &'a AppSettings, key: &str) -> Option<&'a str> {
+    let target = speech_language(&settings.tts_translate_target_language);
     settings
-        .tts_translate_voice_overrides
+        .tts_voice_preferences
         .get(key)
+        .and_then(|p| p.translations.get(target))
+        .or_else(|| {
+            (settings.tts_legacy_voice_target.is_empty()
+                || speech_language(&settings.tts_legacy_voice_target) == target)
+                .then(|| settings.tts_translate_voice_overrides.get(key))
+                .flatten()
+        })
         .map(|v| v.trim())
         .filter(|v| !v.is_empty())
 }

@@ -233,6 +233,7 @@ async fn fetch_voices(clock: &EdgeClock) -> Result<Vec<TtsVoice>, String> {
         let mut voices: Vec<_> = records
             .into_iter()
             .map(|v| TtsVoice {
+                secondary: Vec::new(),
                 id: v.id,
                 name: v.name,
                 language: v.language,

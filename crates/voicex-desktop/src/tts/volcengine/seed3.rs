@@ -34,7 +34,7 @@ pub(super) fn request(
     client.post(url).json(&json!({
         "text": text,
         "model_id": MODEL_ID,
-        "language_code": "auto",
+        "language_code": config.language,
         "output_format": { "format": "mp3", "sample_rate": sample_rate },
         "voice_settings": voice_settings,
         // Read arbitrary selected text, which can contain Markdown link labels.

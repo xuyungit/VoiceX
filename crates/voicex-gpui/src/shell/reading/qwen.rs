@@ -3,42 +3,28 @@ use super::*;
 use crate::shell::model_status::message;
 use crate::tts::qwen_mlx as qwen;
 
-fn voices() -> impl Iterator<Item = (String, String)> {
-    qwen::VOICES.iter().map(|v| {
-        let (zh, en) = match v.locale.as_str() {
-            "zh-CN" => ("普通话", "Mandarin"),
-            "zh-CN-x-beijing" => ("北京话", "Beijing dialect"),
-            "zh-CN-x-sichuan" => ("四川话", "Sichuan dialect"),
-            locale => {
-                let (zh, en, _) = crate::shell::voices::language(locale.split('-').next().unwrap());
-                (zh, en)
-            }
-        };
-        let name = v.name();
-        (tr_format!("{name}（{zh}）", "{name} ({en})"), v.id.clone())
-    })
-}
-
-pub(super) fn translation(body: Div, read: &Preferences, locked: bool, cx: &Context<Shell>) -> Div {
-    if !qwen::supported() {
-        return body;
-    }
-    body.child(
-        setting(
-            cx,
-            tr("译文音色"),
-            tr("可为目标语言单独选音色，留空沿用普通朗读音色。"),
-            true,
-        )
-        .child(selection(
-            "qwen-translate",
-            locked,
-            std::iter::once((tr("沿用普通朗读音色").into(), String::new())).chain(voices()),
-            read.voice_override.clone().unwrap_or_default(),
-            |s, id, _, cx| s.speech_change(Edit::TranslateVoice(id), cx),
-            cx,
-        )),
-    )
+fn voices<'a>(filter: &'a str, current: &'a str) -> impl Iterator<Item = (String, String)> + 'a {
+    qwen::VOICES
+        .iter()
+        .filter(move |v| {
+            filter.is_empty()
+                || v.id == current
+                || crate::tts::reading::speech_language(&v.locale) == filter
+        })
+        .map(|v| {
+            let (zh, en) = match v.locale.as_str() {
+                "zh-CN" => ("普通话", "Mandarin"),
+                "zh-CN-x-beijing" => ("北京话", "Beijing dialect"),
+                "zh-CN-x-sichuan" => ("四川话", "Sichuan dialect"),
+                locale => {
+                    let (zh, en, _) =
+                        crate::shell::voices::language(locale.split('-').next().unwrap());
+                    (zh, en)
+                }
+            };
+            let name = v.name();
+            (tr_format!("{name}（{zh}）", "{name} ({en})"), v.id.clone())
+        })
 }
 
 impl Shell {
@@ -60,8 +46,8 @@ impl Shell {
         body.child(
             setting(
                 cx,
-                tr("朗读语言"),
-                tr("仅用于普通朗读和试听。翻译和概要按各自的语言设置朗读。"),
+                tr("发音语言"),
+                tr("普通朗读时提示引擎如何发音，原文保持不变。翻译和概要按输出语言发音。"),
                 true,
             )
             .child(selection(
@@ -142,17 +128,26 @@ impl Shell {
                     cx,
                 )),
             )
+            .when(form.setup.is_none(), |d| self.voice_filter(d, locked, cx))
             .child(
                 setting(
                     cx,
-                    tr("音色"),
+                    tr("常用音色"),
                     tr("括号内为音色的原生语言。每次朗读使用同一份音色参考。"),
                     true,
                 )
                 .child(selection(
                     "qwen-voice",
                     locked,
-                    voices(),
+                    voices(
+                        if form.setup.is_none() {
+                            &self.inputs.voice_language
+                        } else {
+                            ""
+                        },
+                        &chosen.voice,
+                    )
+                    .collect::<Vec<_>>(),
                     chosen.voice.clone(),
                     |s, id, w, cx| s.choose_qwen(w, cx, |v| v.voice = id),
                     cx,

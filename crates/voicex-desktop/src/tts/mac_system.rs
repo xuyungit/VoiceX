@@ -456,6 +456,7 @@ impl TtsBackend for MacSystemBackend {
             AVSpeechSynthesisVoice::speechVoices()
                 .iter()
                 .map(|voice| TtsVoice {
+                    secondary: Vec::new(),
                     id: voice.identifier().to_string(),
                     name: voice.name().to_string(),
                     language: voice.language().to_string(),

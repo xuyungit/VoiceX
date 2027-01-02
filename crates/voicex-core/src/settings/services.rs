@@ -593,20 +593,24 @@ impl AppSettings {
                 .clone();
         }
         if let Some(provider) = slot.strip_prefix("tts:") {
-            let field = "ttsTranslateVoiceOverrides";
-            let overrides = value[field].as_object_mut().unwrap();
-            for k in overrides
-                .keys()
-                .filter(|k| k.split([':', '/']).next() == Some(provider))
-                .cloned()
-                .collect::<Vec<_>>()
-            {
-                saved.insert(format!("voice/{k}"), overrides.remove(&k).unwrap());
-            }
-            if let Some(new) = new {
-                for (k, v) in new {
-                    if let Some(key) = k.strip_prefix("voice/") {
-                        overrides.insert(key.into(), v.clone());
+            for (field, prefix) in [
+                ("ttsTranslateVoiceOverrides", "voice/"),
+                ("ttsVoicePreferences", "voices/"),
+            ] {
+                let overrides = value[field].as_object_mut().unwrap();
+                for k in overrides
+                    .keys()
+                    .filter(|k| k.split([':', '/']).next() == Some(provider))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                {
+                    saved.insert(format!("{prefix}{k}"), overrides.remove(&k).unwrap());
+                }
+                if let Some(new) = new {
+                    for (k, v) in new {
+                        if let Some(key) = k.strip_prefix(prefix) {
+                            overrides.insert(key.into(), v.clone());
+                        }
                     }
                 }
             }
@@ -784,6 +788,10 @@ impl AppSettings {
             self.volc_tts_speaker_v3
                 .clone_from(&DEFAULTS.volc_tts_speaker_v3);
         }
+        self.tts_voice_preferences.retain(|key, _| {
+            let vendor = key.split(':').next().unwrap();
+            !matches!(vendor, "azure" | "aliyun" | "volcengine") || !bound(&format!("tts:{vendor}"))
+        });
         self.tts_translate_voice_overrides.retain(|key, _| {
             let vendor = key.split(':').next().unwrap();
             !matches!(vendor, "azure" | "aliyun" | "volcengine") || !bound(&format!("tts:{vendor}"))
@@ -792,6 +800,7 @@ impl AppSettings {
             if k.ends_with(&format!("/{id}")) {
                 fields.retain(|key, _| {
                     !key.starts_with("voice/")
+                        && !key.starts_with("voices/")
                         && !key.contains("TtsVoice")
                         && !key.contains("TtsSpeaker")
                         && !key.ends_with("VocabularyId")
@@ -1091,7 +1100,13 @@ mod tests {
         let switch = |s: &mut AppSettings, i: usize| s.bind("tts:openai", &ids[i]).unwrap();
         switch(&mut s, 0);
         s.openai_tts_voice = "cedar".into();
+        s.tts_voice_preferences
+            .entry("openai".into())
+            .or_default()
+            .summaries
+            .insert("ja".into(), "marin".into());
         switch(&mut s, 1);
+        assert!(!s.tts_voice_preferences.contains_key("openai"));
         assert_eq!(s.openai_tts_rate, 0.65);
         s.openai_tts_voice = "echo".into();
         switch(&mut s, 0);
@@ -1118,6 +1133,7 @@ mod tests {
         switch(&mut s, 0);
         assert_eq!(s.openai_tts_rate, 0.65);
         assert_eq!(s.openai_tts_voice, "cedar");
+        assert_eq!(s.tts_voice_preferences["openai"].summaries["ja"], "marin");
         assert_eq!(s.openai_tts_volume, 0.7);
     }
 

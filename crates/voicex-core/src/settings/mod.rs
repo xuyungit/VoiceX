@@ -211,6 +211,129 @@ fn legacy_recording_ready_sound() -> bool {
     true
 }
 
+/// Sparse per-language exceptions for a compatible voice catalogue.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReadingVoices {
+    pub automatic: Option<bool>,
+    /// Explicitly added rows, including those left on automatic.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub pinned: std::collections::BTreeSet<String>,
+    pub languages: BTreeMap<String, String>,
+    pub translations: BTreeMap<String, String>,
+    pub summaries: BTreeMap<String, String>,
+}
+
+// Older releases shared a catalogue key between sizes of the same model.
+// Attribute an existing choice to the active model of that connection only.
+pub fn migrate_voice_scopes(value: &mut serde_json::Value) -> bool {
+    use serde_json::Value;
+    fn rekey(map: &mut Value, old: &str, key: String) -> bool {
+        let Some(obj) = map.as_object_mut() else {
+            return false;
+        };
+        let Some(row) = obj.remove(old) else {
+            return false;
+        };
+        obj.entry(key).or_insert(row);
+        true
+    }
+    // Regional writing targets use the same spoken Chinese preference.
+    // Preserve a previously explicit generic choice, then prefer zh-CN.
+    fn merge_chinese(row: &mut Value) -> bool {
+        let mut changed = false;
+        for field in ["languages", "translations", "summaries"] {
+            if let Some(map) = row.get_mut(field) {
+                for alias in ["zh-CN", "zh-TW"] {
+                    changed |= rekey(map, alias, "zh".into());
+                }
+            }
+        }
+        changed
+    }
+    let mut changed = false;
+    if let Some(rows) = value
+        .get_mut("ttsVoicePreferences")
+        .and_then(Value::as_object_mut)
+    {
+        for row in rows.values_mut() {
+            changed |= merge_chinese(row);
+        }
+    }
+    if let Some(accounts) = value
+        .get_mut("services")
+        .and_then(|v| v.get_mut("preferences"))
+        .and_then(Value::as_object_mut)
+    {
+        for prefs in accounts.values_mut().filter_map(Value::as_object_mut) {
+            for (key, row) in prefs {
+                if key.starts_with("voices/") {
+                    changed |= merge_chinese(row);
+                }
+            }
+        }
+    }
+    for (provider, field, default) in [
+        ("openai", "openaiTtsModel", OPENAI_TTS.models[0].id.as_str()),
+        ("gemini", "geminiTtsModel", GEMINI_TTS.models[0].id.as_str()),
+        ("qwen-mlx-tts", "qwenTtsModel", "0.6b"),
+    ] {
+        let model = value[field].as_str().unwrap_or(default);
+        let key = format!("{provider}:{model}");
+        for group in ["ttsVoicePreferences", "ttsTranslateVoiceOverrides"] {
+            if let Some(map) = value.get_mut(group) {
+                changed |= rekey(map, provider, key.clone());
+            }
+        }
+        if let Some(accounts) = value
+            .get_mut("services")
+            .and_then(|v| v.get_mut("preferences"))
+            .and_then(Value::as_object_mut)
+        {
+            for prefs in accounts.values_mut() {
+                let model = prefs[field].as_str().unwrap_or(default).to_owned();
+                for prefix in ["voice/", "voices/"] {
+                    let old = format!("{prefix}{provider}");
+                    changed |= rekey(prefs, &old, format!("{old}:{model}"));
+                }
+            }
+        }
+    }
+    changed
+}
+
+pub fn migrate_reading_voices(value: &mut serde_json::Value) -> bool {
+    let mut changed = false;
+    if value.is_object() && value.get("ttsVoicePreferences").is_none() {
+        let target = value
+            .get("ttsTranslateTargetLanguage")
+            .and_then(|v| v.as_str())
+            .unwrap_or("en")
+            .to_owned();
+        value["ttsLegacyVoiceTarget"] = target.into();
+        value["ttsVoicePreferences"] = serde_json::json!({});
+        changed = true;
+    }
+    // Upgrade only the two previous built-ins. Preserve even one-character edits.
+    if let Some(prompt) = value.get_mut("ttsPreprocessPromptTemplate")
+        && let Some(text) = prompt.as_str()
+        && !is_builtin_prompt("ttsPreprocess", text)
+    {
+        use sha2::{Digest, Sha256};
+        let old = format!("{:x}", Sha256::digest(text.as_bytes()));
+        let lang = match old.as_str() {
+            "e67a180eedc3fe0ddb71c2adbc6a82bf175527e5c317990903a2e680374e3d00" => Some("zh"),
+            "3aec09e62e99d3ebdc412067742c303d6c5a658a31b331b26fe4c6c9f45e7ba5" => Some("en"),
+            _ => None,
+        };
+        if let Some(lang) = lang {
+            *prompt = DEFAULT_PROMPTS["ttsPreprocess"][lang].clone().into();
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Application settings
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -486,8 +609,10 @@ pub struct AppSettings {
     pub tts_translate_target_language: String,
     pub tts_translate_max_chars: usize,
     pub tts_translate_prompt_template: String,
-    /// Voice for the translated text, keyed by provider name or
-    /// `aliyun:<model>`. A missing or empty entry reuses the reading voice.
+    /// Active catalogues. Account-specific choices move with their service binding.
+    pub tts_voice_preferences: BTreeMap<String, ReadingVoices>,
+    /// Empty on fresh profiles. Anchors old overrides, including saved connections.
+    pub tts_legacy_voice_target: String,
     pub tts_translate_voice_overrides: BTreeMap<String, String>,
     pub tts_translate_copy_to_clipboard: bool,
     pub tts_translate_save_history: bool,
@@ -893,6 +1018,8 @@ impl Default for AppSettings {
             tts_translate_target_language: "en".to_string(),
             tts_translate_max_chars: LIMITS.default_translate_max_chars,
             tts_translate_prompt_template: DEFAULT_PROMPTS["ttsTranslate"]["zh"].to_string(),
+            tts_voice_preferences: BTreeMap::new(),
+            tts_legacy_voice_target: String::new(),
             tts_translate_voice_overrides: BTreeMap::new(),
             tts_translate_copy_to_clipboard: false,
             tts_translate_save_history: true,

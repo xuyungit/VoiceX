@@ -138,15 +138,13 @@ impl ReadPlan {
         self.captions && backend.reports_progress()
     }
 
-    pub fn run(
-        self,
+    pub fn select(
+        &self,
         app: MainThread,
         target: SelectionTarget,
         token: &CancelToken,
-        backend: &dyn TtsBackend,
         select: impl FnOnce(SelectionRequest) -> Result<SelectionOutcome, SelectionError>,
-        prepare: impl FnOnce(ReadingSource, String) -> Result<StagedText, LlmStageError>,
-    ) -> Result<Started, ReadError> {
+    ) -> Result<(ReadingSource, String), ReadError> {
         if token.is_cancelled() {
             return Err(ReadError::Cancelled);
         }
@@ -168,15 +166,13 @@ impl ReadPlan {
             log_event("selection_discarded", &[("reason", "superseded".into())]);
             return Err(ReadError::Cancelled);
         }
-        self.speak_from(
+        resolve(
             selection.map(|outcome| {
                 log_selection_ok(&outcome);
                 outcome.text
             }),
+            self.clipboard,
             clipboard_text::read,
-            token,
-            backend,
-            prepare,
         )
     }
 

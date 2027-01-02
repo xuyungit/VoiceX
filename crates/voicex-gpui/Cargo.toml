@@ -48,6 +48,8 @@ harness = false
 required-features = ["reading-integration"]
 
 [dependencies]
+whichlang = "0.1.1"
+whatlang = "0.16.4"
 axum = { version = "0.7", optional = true }
 voicex-sync-server = { path = "../../sync-server", optional = true }
 voicex-desktop = { path = "../voicex-desktop" }

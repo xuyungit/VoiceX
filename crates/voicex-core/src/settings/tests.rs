@@ -5,6 +5,24 @@ use crate::llm::{
 };
 
 #[test]
+fn reading_upgrade_preserves_custom_cleanup_and_existing_language_choices() {
+    let mut raw = serde_json::json!({
+        "ttsTranslateTargetLanguage": "ja",
+        "ttsPreprocessPromptTemplate": "Keep all the filenames."
+    });
+    assert!(migrate_reading_voices(&mut raw));
+    assert_eq!(raw["ttsLegacyVoiceTarget"], "ja");
+    assert_eq!(
+        raw["ttsPreprocessPromptTemplate"],
+        "Keep all the filenames."
+    );
+    raw["ttsVoicePreferences"]["edge"] = serde_json::json!({"automatic": true});
+    let saved = raw.clone();
+    assert!(!migrate_reading_voices(&mut raw));
+    assert_eq!(saved, raw);
+}
+
+#[test]
 fn openai_default_migration_only_changes_known_models_on_the_official_endpoint() {
     for id in ["gpt-4o-mini", "gpt-4o-mini-2024-07-18"] {
         for url in [

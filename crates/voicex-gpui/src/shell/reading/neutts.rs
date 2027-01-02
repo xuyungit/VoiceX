@@ -3,56 +3,12 @@ use super::*;
 use crate::shell::model_status::message;
 use crate::tts::neutts as local;
 
-pub(super) fn language(code: &str) -> &str {
-    let (zh, en, _) = crate::shell::voices::language(code);
-    if crate::i18n::english() { en } else { zh }
-}
+pub(super) use crate::shell::spoken_label as language;
 fn preset((lang, v): (&str, &local::Voice)) -> (String, String) {
     let gender = if v.female { tr("女声") } else { tr("男声") };
     (
         format!("{} · {} · {gender}", language(lang), v.name),
         v.id.clone(),
-    )
-}
-
-pub(super) fn compatible(read: &Preferences, id: &str) -> bool {
-    let target = read.target.split(['-', '_']).next().unwrap_or_default();
-    local::voices().any(|(l, v)| l == target && v.id == id)
-}
-pub(super) fn translation(body: Div, read: &Preferences, locked: bool, cx: &Context<Shell>) -> Div {
-    let target = read.target.split(['-', '_']).next().unwrap_or_default();
-    let options = local::voices()
-        .filter(|(l, _)| *l == target)
-        .map(preset)
-        .collect::<Vec<_>>();
-    if options.is_empty() {
-        return body.child(hint(cx, tr("NeuTTS 不支持当前翻译目标语言。")));
-    }
-    let current = read
-        .voice_override
-        .clone()
-        .filter(|id| options.iter().any(|(_, v)| v == id))
-        .unwrap_or_default();
-    body.when(current.is_empty() && read.voice_override.is_some(), |d| {
-        d.child(
-            hint(cx, tr("原音色不适用于当前目标语言，请重新选择。")).text_color(cx.theme().danger),
-        )
-    })
-    .child(
-        setting(
-            cx,
-            tr("译文音色"),
-            tr("请先在「模型与服务」下载目标语言所需的文件。"),
-            true,
-        )
-        .child(selection(
-            "neu-translate",
-            locked,
-            std::iter::once((tr("跟随目标语言").to_string(), String::new())).chain(options),
-            current,
-            |s, id, _, cx| s.speech_change(Edit::TranslateVoice(id), cx),
-            cx,
-        )),
     )
 }
 
@@ -100,17 +56,25 @@ impl Shell {
                 tr("需要 Apple 芯片 Mac 或支持 AVX2、FMA 和 F16C 的 Windows x64 电脑。"),
             ));
         }
+        let filter = if form.setup.is_none() {
+            body = self.voice_filter(body, locked, cx);
+            self.inputs.voice_language.as_str()
+        } else {
+            ""
+        };
         body = body.child(
             setting(
                 cx,
-                tr("主声线"),
-                tr("主声线决定朗读语言。同一语言的声线一起下载。"),
+                tr("常用音色"),
+                tr("同一语言的声线一起下载。开启匹配后会按朗读语言选择。"),
                 true,
             )
             .child(selection(
                 "neu-main",
                 locked,
-                local::voices().map(preset),
+                local::voices()
+                    .filter(|(lang, v)| filter.is_empty() || *lang == filter || v.id == chosen.main)
+                    .map(preset),
                 chosen.main.clone(),
                 |s, id, w, cx| s.choose_neu(w, cx, |v| v.main = id),
                 cx,

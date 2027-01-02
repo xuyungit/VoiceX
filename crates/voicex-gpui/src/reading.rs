@@ -1,7 +1,13 @@
 //! The UI owns the HUD generation. Native selection and backend startup may
 //! dispatch to the main thread, so neither can run on the event loop.
 use crate::i18n::tr;
+mod language;
+pub(crate) mod routing;
 pub(crate) mod voices;
+pub(crate) const SPOKEN_LANGUAGES: &[&str] = &[
+    "zh", "en", "ja", "ko", "de", "fr", "es", "it", "pt", "ru", "nl", "yue", "ar", "vi", "tr",
+    "sv", "da", "fi",
+];
 use crate::{
     Event, Lab,
     dictation::Job,
@@ -402,6 +408,7 @@ pub struct Preferences {
     pub save_translation: bool,
     pub copy_translation: bool,
     pub system_volume: f32,
+    pub policy: routing::Policy,
     pub voice_override: Option<String>,
 }
 impl Preferences {
@@ -506,6 +513,7 @@ impl Preferences {
             save_translation: s.tts_translate_save_history,
             copy_translation: s.tts_translate_copy_to_clipboard,
             system_volume: s.system_tts_volume,
+            policy: routing::Policy::new(s),
             voice_override: translation_voice(s, &voice_key).map(str::to_owned),
             voice_key,
         })
@@ -590,8 +598,33 @@ fn error_message(kind: ReadKind, err: &ReadError) -> String {
     messages[key].as_str().unwrap_or(code).to_owned()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RepeatMenu {
+    pub cloud: bool,
+    pub languages: [bool; SPOKEN_LANGUAGES.len()],
+}
+
+impl RepeatMenu {
+    fn supports(&self, code: &str) -> bool {
+        SPOKEN_LANGUAGES
+            .iter()
+            .zip(self.languages)
+            .any(|(&lang, enabled)| enabled && lang == code)
+    }
+}
+
+// Kept only for the active reading. A retry never selects new text or calls an LLM.
+struct Script {
+    menu: RepeatMenu,
+    text: String,
+    source: ReadingSource,
+    key: String,
+    connection: Option<crate::connection_check::Scope>,
+}
+
 #[derive(Clone)]
 struct Progress {
+    script: Arc<Mutex<Option<Script>>>,
     kind: ReadKind,
     phase: Arc<Mutex<ReadingPhase>>,
     source: Arc<OnceLock<ReadingSource>>,
@@ -601,6 +634,7 @@ impl Progress {
     fn new(kind: ReadKind) -> Self {
         Self {
             kind,
+            script: Default::default(),
             phase: Arc::new(Mutex::new(ReadingPhase::Preparing)),
             source: Default::default(),
         }
@@ -630,6 +664,8 @@ impl Progress {
 // The DB worker supplies a snapshot, never a live connection or a key to the UI.
 pub struct Request {
     // Voice previews never read a selection.
+    repeat: Option<Script>,
+    language: Option<String>,
     target: Option<SelectionTarget>,
     id: u64,
     progress: Progress,
@@ -649,22 +685,6 @@ fn output_language(kind: ReadKind, s: &AppSettings) -> Option<String> {
             SummaryLanguage::Fixed(lang) => Some(lang.clone()),
         },
     }
-}
-
-fn select_local_voice(
-    kind: ReadKind,
-    s: &AppSettings,
-    choice: &mut tts::neutts::Selection,
-) -> Result<(), String> {
-    let Some(target) = output_language(kind, s) else {
-        return Ok(());
-    };
-    let selected = if kind == ReadKind::Translate {
-        translation_voice(s, tts::neutts::PROVIDER)
-    } else {
-        None
-    };
-    choice.for_target(&target, selected)
 }
 
 fn plan_for(kind: ReadKind, settings: &mut AppSettings) -> ReadPlan {
@@ -731,7 +751,12 @@ impl Request {
         )
     }
 
-    pub fn start(self, bus: crate::Bus, settings: Option<AppSettings>) {
+    pub fn start(
+        mut self,
+        bus: crate::Bus,
+        settings: Option<AppSettings>,
+        snapshot: voices::Snapshot,
+    ) {
         let id = self.id;
         let Some(mut settings) = settings else {
             let _ = bus.try_send(Event::Failed(id, tr("无法读取朗读设置").into()));
@@ -747,10 +772,89 @@ impl Request {
         std::thread::spawn(move || {
             let kind = self.progress.kind;
             let result = (|| {
-                if Engine::from_settings(&settings) == Some(Engine::NeuTts) {
-                    let mut choice = tts::neutts::Selection::from_settings(&settings);
-                    let result = select_local_voice(kind, &settings, &mut choice)
-                        .and_then(|_| choice.check(tts::neutts::models()?));
+                let engine = Engine::from_settings(&settings).ok_or_else(|| {
+                    ReadError::Engine(tts::TtsError::Backend("unsupported provider".into()))
+                })?;
+                let mut policy = routing::Policy::new(&settings);
+                if self.language.is_some() && self.target.is_some() {
+                    policy.automatic = true;
+                }
+                let explicit = self
+                    .language
+                    .clone()
+                    .or_else(|| output_language(kind, &settings));
+                let read_input = |target, settings: &AppSettings| {
+                    let plan = ReadPlan::new(
+                        kind,
+                        Some(settings),
+                        tts::voice::voice_request(settings, String::new()),
+                    );
+                    plan.select(MainThread, target, &self.token, |request| {
+                        let result = crate::selection::read_selection(request);
+                        let method = match &result {
+                            Ok(outcome) => outcome.source.as_str(),
+                            Err(err) => err.code(),
+                        };
+                        crate::trace::mark(
+                            id,
+                            format_args!("selection target={} result={method}", target.as_str()),
+                        );
+                        result
+                    })
+                };
+                let mut input = None;
+                let mut language = explicit;
+                let repeating = self.repeat.is_some();
+                if let Some(script) = self.repeat.take() {
+                    if script.key != tts::voice::translate_voice_key(&settings)
+                        || script.connection
+                            != crate::connection_check::bound(
+                                &settings,
+                                &format!("tts:{}", engine.id()),
+                            )
+                    {
+                        let _ = bus
+                            .try_send(Event::Failed(id, tr("朗读模型已切换，请重新编辑").into()));
+                        return Ok(None);
+                    }
+                    input = Some((script.source, script.text));
+                } else if self.target.is_some() {
+                    validate_read_settings(kind, Some(&settings)).map_err(ReadError::Stage)?;
+                }
+                if let Some(target) = self.target
+                    && language.is_none()
+                    && policy.needs_detection(kind)
+                {
+                    let selected = read_input(target, &settings)?;
+                    language = language::detect(&selected.1).map(str::to_owned);
+                    input = Some(selected);
+                }
+                let rows = || snapshot.get_or_init(|| routing::inventory(engine, &settings));
+                if let Some(locale) = language.as_deref() {
+                    let choice = policy.resolve(kind, locale, rows(), false);
+                    if let Some(issue) = choice.issue
+                        && issue != routing::Issue::Unknown
+                    {
+                        let _ = bus.try_send(Event::Failed(id, issue.message().into()));
+                        return Ok(None);
+                    }
+                    choice
+                        .id
+                        .clone_into(tts::voice::provider_voice_slot(&mut settings));
+                    if engine == Engine::AssemblyAi
+                        && (kind != ReadKind::Read
+                            || settings.assemblyai_tts_language.is_empty()
+                            || self.language.is_some())
+                        && let Some(v) = voicex_core::settings::ASSEMBLYAI_VOICES
+                            .iter()
+                            .find(|v| v.locale == speech_language(locale))
+                    {
+                        settings.assemblyai_tts_language.clone_from(&v.language);
+                    }
+                }
+                if engine == Engine::NeuTts {
+                    let choice = tts::neutts::Selection::from_settings(&settings);
+                    let result = tts::neutts::models().and_then(|m| choice.check(m));
                     if let Err(e) = result {
                         let message = match e.as_str() {
                             "Unsupported NeuTTS target language" => {
@@ -766,7 +870,7 @@ impl Request {
                     }
                     settings.neutts_voice = choice.main;
                 }
-                if Engine::from_settings(&settings) == Some(Engine::QwenMlx)
+                if engine == Engine::QwenMlx
                     && tts::qwen_mlx::Selection::from_settings(&settings)
                         .check()
                         .is_err()
@@ -779,14 +883,40 @@ impl Request {
                     let _ = bus.try_send(Event::Failed(id, message.into()));
                     return Ok(None);
                 }
+                if input.is_none()
+                    && let Some(target) = self.target
+                {
+                    input = Some(read_input(target, &settings)?);
+                }
+                if self.token.is_cancelled() {
+                    return Err(ReadError::Cancelled);
+                }
                 let plan = plan_for(kind, &mut settings);
-                let engine = Engine::from_settings(&settings).ok_or_else(|| {
-                    ReadError::Engine(tts::TtsError::Backend("unsupported provider".into()))
-                })?;
-                let backend = self
-                    .backend
-                    .get_or_init(|| engine.backend(&settings, plan.request.voice.is_none()));
-                let Some(target) = self.target else {
+                if engine == Engine::QwenMlx
+                    && let Some(language) = &self.language
+                {
+                    settings.qwen_tts_language.clone_from(language);
+                }
+                // Preserve native auto pronunciation on mixed source text.
+                let spoken = self
+                    .language
+                    .clone()
+                    .or_else(|| output_language(kind, &settings))
+                    .or_else(|| language.clone().filter(|l| policy.seed_requires_code(l)));
+                let backend = self.backend.get_or_init(|| {
+                    if let Some(locale) = spoken
+                        && matches!(engine, Engine::Volcengine | Engine::Aliyun)
+                    {
+                        return tts::voice::cloud_backend_for_language(
+                            engine.id(),
+                            Some(&settings),
+                            Some(&locale),
+                        )
+                        .expect("registered TTS engine");
+                    }
+                    engine.backend(&settings, plan.request.voice.is_none())
+                });
+                if self.target.is_none() {
                     let request = tts::voice::voice_request(
                         &settings,
                         match engine {
@@ -800,7 +930,25 @@ impl Request {
                                 .preview()
                                 .map_err(|e| ReadError::Engine(tts::TtsError::Backend(e)))?
                                 .into(),
-                            _ => tr("你好，这是一段语音合成测试。").into(),
+                            _ => {
+                                let locale = language
+                                    .as_deref()
+                                    .or_else(|| {
+                                        snapshot
+                                            .get_or_init(|| routing::inventory(engine, &settings))
+                                            .iter()
+                                            .find(|v| v.id == policy.base)
+                                            .map(|v| v.language.as_str())
+                                    })
+                                    .unwrap_or(&policy.ui);
+                                let code = speech_language(locale);
+                                tts::voice::preview_sample(if matches!(code, "mul" | "") {
+                                    speech_language(&policy.ui)
+                                } else {
+                                    code
+                                })
+                                .into()
+                            }
                         },
                     );
                     if self.token.is_cancelled() {
@@ -811,28 +959,41 @@ impl Request {
                         .map_err(ReadError::Engine)?;
                     return Ok(Some(Started::Preview));
                 };
-                validate_read_settings(kind, Some(&settings)).map_err(ReadError::Stage)?;
-                plan.run(
-                    MainThread,
-                    target,
+                let mut script = None;
+                let started = plan.speak(
+                    input.expect("live selection"),
                     &self.token,
                     backend.as_ref(),
-                    |request| {
-                        let result = crate::selection::read_selection(request);
-                        let method = match &result {
-                            Ok(outcome) => outcome.source.as_str(),
-                            Err(err) => err.code(),
+                    |source, text| {
+                        let prepared = if repeating {
+                            tts::read_session::StagedText::plain(text)
+                        } else {
+                            self.stage(&settings, &bus, source, text)?
                         };
-                        crate::trace::mark(
-                            id,
-                            format_args!("selection target={} result={method}", target.as_str()),
-                        );
-                        result
+                        if output_language(kind, &settings).is_none() {
+                            script = Some((source, prepared.text.clone()));
+                        }
+                        Ok(prepared)
                     },
-                    |source, text| self.stage(&settings, &bus, source, text),
-                )
-                .map(Started::Read)
-                .map(Some)
+                )?;
+                // Resolve menu options only after the backend has started playback.
+                if let Some((source, text)) = script {
+                    let catalog = snapshot.get_or_init(|| routing::inventory(engine, &settings));
+                    let menu = policy.repeat_menu(kind, catalog, &settings);
+                    if menu.languages.contains(&true) {
+                        *self.progress.script.lock().unwrap() = Some(Script {
+                            menu,
+                            text,
+                            source,
+                            key: tts::voice::translate_voice_key(&settings),
+                            connection: crate::connection_check::bound(
+                                &settings,
+                                &format!("tts:{}", engine.id()),
+                            ),
+                        });
+                    }
+                }
+                Ok(Some(Started::Read(started)))
             })();
             let event = match result {
                 Ok(None) => return,
@@ -931,16 +1092,55 @@ impl Lab {
         target: SelectionTarget,
         cx: &mut App,
     ) -> anyhow::Result<()> {
-        self.begin_reading(kind, Some(target), cx)
+        self.begin_reading(kind, Some(target), None, None, cx)
     }
     pub(crate) fn preview_voice(&mut self, cx: &mut App) -> anyhow::Result<()> {
         self.flush_settings(cx)?;
-        self.begin_reading(ReadKind::Read, None, cx)
+        self.begin_reading(ReadKind::Read, None, None, None, cx)
+    }
+    pub(crate) fn preview_language(
+        &mut self,
+        kind: ReadKind,
+        language: String,
+        cx: &mut App,
+    ) -> anyhow::Result<()> {
+        self.flush_settings(cx)?;
+        self.begin_reading(kind, None, Some(language), None, cx)
+    }
+    pub(crate) fn repeat_reading(
+        &mut self,
+        epoch: u64,
+        language: &str,
+        cx: &mut App,
+    ) -> anyhow::Result<()> {
+        let Some(reader) = self.reader.as_ref().filter(|_| self.session.accepts(epoch)) else {
+            return Ok(());
+        };
+        let kind = reader.progress.kind;
+        let Some(script) = reader
+            .progress
+            .script
+            .lock()
+            .unwrap()
+            .take_if(|s| s.menu.supports(language))
+        else {
+            return Ok(());
+        };
+        self.stop(epoch, cx)?;
+        self.begin_reading(
+            kind,
+            Some(SelectionTarget::BeforeTrayMenu),
+            Some(language.into()),
+            Some(script),
+            cx,
+        )
     }
     fn begin_reading(
         &mut self,
         kind: ReadKind,
         target: Option<SelectionTarget>,
+        language: Option<String>,
+        repeat: Option<Script>,
         cx: &mut App,
     ) -> anyhow::Result<()> {
         let pane = &self.shell.read(cx).inputs;
@@ -968,7 +1168,10 @@ impl Lab {
             return Ok(());
         };
         let default_voice = prefs.plan.request.voice.is_none()
-            && (kind != ReadKind::Translate || prefs.voice_override.is_none());
+            && !prefs.policy.automatic
+            && language.is_none()
+            && (kind != ReadKind::Translate || prefs.voice_override.is_none())
+            && (kind != ReadKind::Summary || prefs.policy.saved.summaries.is_empty());
         let backend = Arc::new(OnceLock::new());
         let progress = Progress::new(kind);
         let slot = SessionSlot::default();
@@ -994,6 +1197,8 @@ impl Lab {
         let id = self.session.epoch();
         let jobs = self.jobs.as_ref().expect("reading needs settings");
         jobs.send(Job::Read(Request {
+            language,
+            repeat,
             target,
             id,
             progress,
@@ -1049,8 +1254,13 @@ impl Lab {
                 cx,
             );
             if let Some(reader) = &mut self.reader {
+                if let Some(script) = reader.progress.script.lock().unwrap().as_ref() {
+                    self.tray.allow_repeat(id, script.menu);
+                }
                 reader.started = Some(started);
+                reader.captions &= reader.backend.get().is_some_and(|b| b.reports_progress());
                 self.hud.update(cx, |view, _, cx| {
+                    reader.prepare(&mut view.state);
                     reader.update(&mut view.state);
                     cx.notify();
                 })?;
@@ -1154,7 +1364,7 @@ mod tests {
         };
         saved
             .tts_translate_voice_overrides
-            .insert(tts::qwen_mlx::PROVIDER.into(), "Ono_Anna".into());
+            .insert(tts::voice::translate_voice_key(&saved), "Ono_Anna".into());
         let language = |kind, saved: &AppSettings| {
             let mut snapshot = saved.clone();
             let plan = plan_for(kind, &mut snapshot);

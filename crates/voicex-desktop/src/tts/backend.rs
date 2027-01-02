@@ -189,6 +189,8 @@ pub enum TtsStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TtsVoice {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary: Vec<String>,
     pub id: String,
     pub name: String,
     pub language: String,

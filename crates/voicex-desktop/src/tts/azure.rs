@@ -233,6 +233,7 @@ impl CloudProvider for AzureBackend {
         Ok(VOICES
             .iter()
             .map(|(id, name, language)| TtsVoice {
+                secondary: Vec::new(),
                 id: id.to_string(),
                 name: name.to_string(),
                 language: language.to_string(),

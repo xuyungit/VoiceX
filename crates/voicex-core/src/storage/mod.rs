@@ -673,6 +673,8 @@ fn migrate_settings(value: &mut serde_json::Value) -> Vec<&'static str> {
             crate::settings::asr::migrate_known_model_settings,
         ),
         ("Volcengine TTS", migrate_legacy_volc_tts_model),
+        ("Reading voices", migrate_reading_voices),
+        ("Voice model scopes", migrate_voice_scopes),
         ("TTS provider", migrate_tts_provider_without_system_voice),
         ("hotkey default", migrate_hotkey_defaults),
     ];

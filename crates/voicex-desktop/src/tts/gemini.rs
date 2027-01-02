@@ -129,6 +129,7 @@ impl CloudProvider for Backend {
             .voices
             .iter()
             .map(|name| TtsVoice {
+                secondary: Vec::new(),
                 id: name.clone(),
                 name: name.clone(),
                 language: "mul".into(),

@@ -562,6 +562,9 @@ pub enum Edit {
     TranslateHistory(bool),
     TranslateCopy(bool),
     TranslateVoice(String),
+    AutomaticVoice(bool),
+    VoiceFor(ReadKind, String, String),
+    PinVoiceLanguage(String, bool),
     Captions(bool),
     CopySelection(bool),
     ReadClipboard(bool),
@@ -796,12 +799,60 @@ impl Edit {
             }
             Self::TranslateHistory(on) => settings.tts_translate_save_history = on,
             Self::TranslateCopy(on) => settings.tts_translate_copy_to_clipboard = on,
-            Self::TranslateVoice(voice) => {
+            Self::TranslateVoice(voice) => Self::VoiceFor(
+                ReadKind::Translate,
+                settings.tts_translate_target_language.clone(),
+                voice,
+            )
+            .apply(settings)?,
+            Self::AutomaticVoice(auto) => {
                 let key = crate::tts::voice::translate_voice_key(settings);
-                if voice.is_empty() {
-                    settings.tts_translate_voice_overrides.remove(&key);
+                settings
+                    .tts_voice_preferences
+                    .entry(key)
+                    .or_default()
+                    .automatic = Some(auto);
+            }
+            Self::PinVoiceLanguage(code, add) => {
+                let key = crate::tts::voice::translate_voice_key(settings);
+                let rule = settings.tts_voice_preferences.entry(key).or_default();
+                if add {
+                    rule.pinned.insert(code);
                 } else {
-                    settings.tts_translate_voice_overrides.insert(key, voice);
+                    rule.pinned.remove(&code);
+                    rule.languages.remove(&code);
+                }
+            }
+            Self::VoiceFor(kind, locale, id) => {
+                let key = crate::tts::voice::translate_voice_key(settings);
+                let lang = crate::tts::reading::speech_language(&locale);
+                let v = settings
+                    .tts_voice_preferences
+                    .entry(key.clone())
+                    .or_default();
+                if let Some(old) = settings
+                    .tts_translate_voice_overrides
+                    .remove(&key)
+                    .filter(|id| !id.trim().is_empty())
+                {
+                    let old_lang = if settings.tts_legacy_voice_target.is_empty() {
+                        &settings.tts_translate_target_language
+                    } else {
+                        &settings.tts_legacy_voice_target
+                    };
+                    v.translations
+                        .entry(crate::tts::reading::speech_language(old_lang).to_string())
+                        .or_insert(old);
+                }
+                let map = match kind {
+                    ReadKind::Read => &mut v.languages,
+                    ReadKind::Translate => &mut v.translations,
+                    ReadKind::Summary => &mut v.summaries,
+                };
+                if id.trim().is_empty() {
+                    map.remove(lang);
+                } else {
+                    map.insert(lang.into(), id);
                 }
             }
             Self::Captions(on) => settings.tts_captions_enabled = on,
@@ -952,6 +1003,8 @@ pub struct Panel {
     pub capture: Option<ShortcutCapture>,
     pub voices: Option<Vec<TtsVoice>>,
     pub voice_language: String,
+    pub show_all_voices: bool,
+    pub summary_voice_language: String,
     pub voice_error: Option<String>,
     pub loading: Option<Engine>,
     next_capture: u64,
@@ -1008,6 +1061,8 @@ impl Panel {
             self.request += 1;
             self.voices = None;
             self.voice_language.clear();
+            self.show_all_voices = false;
+            self.summary_voice_language.clear();
             self.voice_error = None;
             self.loading = None;
         }
@@ -1072,6 +1127,7 @@ pub enum Action {
     Capture(ShortcutRequest),
     ResolveShortcut(u64, Decision),
     PreviewVoice,
+    PreviewLanguage(ReadKind, String),
     LoadVoices,
     RefreshVoices,
     CachedVoices(u64, Engine, Vec<TtsVoice>),
@@ -1382,7 +1438,7 @@ impl Lab {
             // Edge has no local list. Calling its backend synchronously would
             // block the UI on the network before the cache is even checked.
             let presets = match catalog.map(|backend| backend.list_voices()) {
-                None => Vec::new(),
+                None => crate::reading::routing::edge_presets(),
                 Some(Ok(items)) => items,
                 Some(Err(_)) => return fail(),
             };
@@ -1510,6 +1566,9 @@ impl Lab {
                 }
                 self.leave_controls(cx)?;
             }
+            PreviewLanguage(kind, lang) if idle && pane.page == Page::Reading => {
+                self.preview_language(kind, lang, cx)?
+            }
             PreviewVoice if idle && pane.page == Page::Reading => self.preview_voice(cx)?,
             LoadVoices => self.load_voices(false, cx),
             RefreshVoices => self.load_voices(true, cx),
@@ -1527,6 +1586,13 @@ impl Lab {
                 if pane.accepts(Page::Reading, request) && pane.loading == Some(engine) =>
             {
                 self.shell.update(cx, |s, cx| {
+                    #[cfg(target_os = "macos")]
+                    if engine == Engine::System
+                        && let Ok(items) = &result
+                        && let Some(jobs) = &self.jobs
+                    {
+                        let _ = jobs.send(Job::SystemVoices(items.clone()));
+                    }
                     if s.inputs.finish_voices(result) {
                         s.voice_pickers = None;
                     }
@@ -2079,6 +2145,7 @@ mod tests {
         panel.replace_settings(Settings::try_from(&s).unwrap());
         panel.navigate(Page::Reading);
         panel.finish_voices(Ok(vec![TtsVoice {
+            secondary: Vec::new(),
             id: "one".into(),
             name: "One".into(),
             language: "en-US".into(),

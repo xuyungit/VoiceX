@@ -1362,6 +1362,7 @@ async fn resizing_closes_open_choices_without_saving(cx: &mut TestAppContext) {
         } else if page == Page::Reading {
             shell.update(cx, |s, cx| {
                 s.inputs.voices = Some(vec![crate::tts::TtsVoice {
+                    secondary: Vec::new(),
                     id: "en-US-JennyNeural".into(),
                     name: "Jenny".into(),
                     language: "en-US".into(),
@@ -1950,6 +1951,7 @@ async fn voice_language_filters_then_commits_a_different_voice(cx: &mut TestAppC
             [("zh-CN", "Xiaoxiao"), ("ja-JP", "Nanami")]
                 .into_iter()
                 .map(|(tag, name)| TtsVoice {
+                    secondary: Vec::new(),
                     id: format!("{tag}-{name}Neural"),
                     name: name.into(),
                     language: tag.into(),
@@ -1989,7 +1991,7 @@ async fn voice_language_filters_then_commits_a_different_voice(cx: &mut TestAppC
     click(cx, handle, "translated-voice");
     click_menu_row(cx, handle, "voice-menu", ("voice-option", 1usize));
     assert!(
-        matches!(rx.try_recv(), Ok(Event::Inputs(Action::Save(Edit::TranslateVoice(id)))) if id == "ja-JP-NanamiNeural")
+        matches!(rx.try_recv(), Ok(Event::Inputs(Action::Save(Edit::VoiceFor(crate::tts::reading::ReadKind::Translate,lang,id)))) if lang=="ja" && id == "ja-JP-NanamiNeural")
     );
 }
 
@@ -2010,6 +2012,7 @@ async fn voice_search_reopens_on_the_saved_voice_and_commits_the_filtered_id(
             s.inputs.voices = Some(
                 (0..40)
                     .map(|ix| TtsVoice {
+                        secondary: Vec::new(),
                         id: format!("en-US-Voice{ix:02}Neural"),
                         name: format!("Voice{ix:02}"),
                         language: "en-US".into(),
@@ -2096,6 +2099,7 @@ async fn edge_pickers_are_enabled_while_cached_voices_refresh(cx: &mut TestAppCo
                 s.inputs.loading = Some(Engine::Edge);
                 s.inputs.voices = cached.then(|| {
                     vec![TtsVoice {
+                        secondary: Vec::new(),
                         id: "en-US-JennyNeural".into(),
                         name: "Jenny".into(),
                         language: "en-US".into(),
@@ -3790,4 +3794,142 @@ async fn tinyasr_switches_language_without_a_second_download(cx: &mut TestAppCon
     click(cx, handle, "model-use");
     edits().next().unwrap().apply(&mut settings).unwrap();
     assert_eq!(settings.tinyasr_language, "zh-Hant");
+}
+
+#[gpui_kit::test]
+async fn choose_a_language_voice_and_override_summary_separately(cx: &mut TestAppContext) {
+    use crate::tts::reading::ReadKind;
+    let mut settings = AppSettings {
+        tts_provider_type: "edge".into(),
+        ui_language: "en-US".into(),
+        ..Default::default()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(1700.)));
+    shell.update(cx, |s, cx| {
+        let mut voices = crate::reading::routing::edge_presets();
+        voices.push(crate::tts::TtsVoice {
+            id: "en-US-GuyNeural".into(),
+            name: "Guy".into(),
+            language: "en-US".into(),
+            secondary: vec![],
+        });
+        s.inputs.voices = Some(voices);
+        s.voice_pickers = None;
+        cx.notify();
+    });
+    click(cx, handle, "preferred-voice-en");
+    click_menu_row(cx, handle, "voice-menu", ("voice-option", 2usize));
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(
+        settings.tts_voice_preferences["edge"].languages["en"],
+        "en-US-GuyNeural"
+    );
+    click(cx, handle, "tab-summary");
+    click(cx, handle, "summary-voice");
+    click_menu_row(cx, handle, "voice-menu", ("voice-option", 1usize));
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(
+        settings.tts_voice_preferences["edge"].summaries["en"],
+        "en-US-JennyNeural"
+    );
+    assert!(
+        settings.tts_voice_preferences["edge"]
+            .translations
+            .is_empty()
+    );
+    click(cx, handle, "sample-summary");
+    assert!(
+        matches!(rx.try_recv(),Ok(Event::Inputs(Action::PreviewLanguage(ReadKind::Summary,l))) if l=="en-US")
+    );
+}
+
+#[gpui_kit::test]
+async fn seed_filter_and_editable_language_rows_are_independent(cx: &mut TestAppContext) {
+    use crate::reading::{Engine, routing};
+    use crate::tts::reading::ReadKind;
+    let mut settings = AppSettings {
+        ui_language: "zh-CN".into(),
+        tts_provider_type: Engine::Volcengine.id().into(),
+        volc_tts_api_key: "fixture".into(),
+        volc_tts_model: voicex_core::settings::SeedTtsModel::V2,
+        tts_translate_target_language: "en".into(),
+        ..Default::default()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(2100.)));
+    let refresh = |cx: &mut TestAppContext, settings: &AppSettings| {
+        shell.update(cx, |s, cx| {
+            s.inputs
+                .replace_settings(crate::inputs::Settings::try_from(settings).unwrap());
+            s.inputs.voices = Some(routing::inventory(Engine::Volcengine, settings));
+            s.voice_pickers = None;
+            cx.notify();
+        })
+    };
+    refresh(cx, &settings);
+    click(cx, handle, "voice-language");
+    cx.update_window(handle.into(), |_, w, cx| w.input("Japanese", cx))
+        .unwrap();
+    cx.run_until_parked();
+    click_menu_row(cx, handle, "voice-menu", ("voice-option", 0usize));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.inputs.voice_language.clone()),
+        "ja"
+    );
+    assert!(rx.is_empty());
+    click(cx, handle, "all-voice-languages");
+    assert!(shell.read_with(cx, |s, _| s.inputs.show_all_voices));
+    click(cx, handle, "all-voice-languages");
+    click(cx, handle, "add-voice-language");
+    click_menu_row(cx, handle, "popup-menu", 1usize);
+    let Event::Inputs(Action::Save(Edit::PinVoiceLanguage(added, true))) = rx.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert!(!matches!(added.as_str(), "zh" | "en" | ""));
+    Edit::PinVoiceLanguage(added.clone(), true)
+        .apply(&mut settings)
+        .unwrap();
+    let rows = routing::inventory(Engine::Volcengine, &settings);
+    let voice = rows.iter().find(|v| routing::primary(v) == added).unwrap();
+    Edit::VoiceFor(ReadKind::Read, added.clone(), voice.id.clone())
+        .apply(&mut settings)
+        .unwrap();
+    refresh(cx, &settings);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click(
+            gpui_kit::SharedString::from(format!("clear-voice-{added}")),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    edit.apply(&mut settings).unwrap();
+    refresh(cx, &settings);
+    let p = routing::Policy::new(&settings);
+    assert!(p.saved.pinned.is_empty() && p.saved.languages.is_empty());
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.try_find(gpui_kit::SharedString::from(format!(
+                "preferred-voice-{added}"
+            )))
+            .is_none()
+        );
+        w.click("tab-read", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("next-language").is_none());
+    })
+    .unwrap();
 }

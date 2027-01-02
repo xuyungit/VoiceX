@@ -7,6 +7,10 @@ use crate::{
     reading::{Engine, Preferences},
     tts::TtsVoice,
 };
+use crate::{
+    reading::routing::{self, Policy},
+    tts::reading::{ReadKind, speech_language},
+};
 use gpui_kit::{
     self as gpui, Entity, Focusable, SharedString, TestSupportExt,
     base::{ElementExt, Popup, Selectable},
@@ -43,12 +47,6 @@ static LABELS: LazyLock<Labels> = LazyLock::new(|| {
     }
 });
 
-fn primary(tag: &str) -> String {
-    tag.split(['-', '_'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-}
 pub(super) fn region(code: &str) -> (&str, &str, usize) {
     LABELS
         .regions
@@ -85,8 +83,8 @@ impl Choice {
         if v.language.is_empty() {
             return Self::new(&v.id, &format!("{} · {}", tr("专属音色"), v.name), &v.name);
         }
-        let code = primary(&v.language);
-        let (zh, en, language_order) = language(&code);
+        let code = routing::primary(v);
+        let (zh, en, language_order) = language(code);
         let tag = v.language.replace('_', "-");
         let region = tag
             .rsplit_once('-')
@@ -138,52 +136,101 @@ struct Options {
     languages: Vec<Choice>,
     normal: Vec<Choice>,
     translated: Vec<Choice>,
-    warning: Option<String>,
+    warning: Option<routing::Issue>,
 }
+fn scope_options(
+    voices: &[TtsVoice],
+    policy: &Policy,
+    kind: ReadKind,
+    locale: &str,
+) -> (Vec<Choice>, Option<routing::Issue>) {
+    let l = speech_language(locale);
+    let edge = policy.engine == Some(Engine::Edge);
+    let follow = policy.resolve(kind, locale, voices, true);
+    let label = voices
+        .iter()
+        .find(|v| v.id == follow.id)
+        .map(|v| short_name(v, policy.engine.unwrap()))
+        .unwrap_or(follow.id);
+    let label = follow
+        .issue
+        .and_then(routing::Issue::blocked_label)
+        .unwrap_or(label);
+    let lead = if kind == ReadKind::Read {
+        if policy.selected(kind, l).is_some() {
+            tr("恢复自动")
+        } else {
+            tr("自动推荐")
+        }
+    } else {
+        tr("跟随声音设置")
+    };
+    let mut list = vec![Choice::new(
+        "",
+        &if label.is_empty() {
+            lead.into()
+        } else {
+            format!("{lead} · {label}")
+        },
+        "",
+    )];
+    let selected = policy.selected(kind, l);
+    let mut candidates: Vec<_> = voices
+        .iter()
+        .filter(|v| {
+            policy.compatible(v, l)
+                || v.language.is_empty()
+                || (policy.engine == Some(Engine::Deepgram)
+                    && routing::primary(v) == "yue"
+                    && l == "zh")
+        })
+        .collect();
+    candidates.sort_by_key(|v| {
+        (
+            selected != Some(v.id.as_str()),
+            v.language.is_empty(),
+            routing::primary(v) != l,
+            v.language != locale,
+        )
+    });
+    if let Some(id) = selected
+        && !candidates.iter().any(|v| v.id == id)
+    {
+        list.push(
+            voices
+                .iter()
+                .find(|v| v.id == id)
+                .map(|v| Choice::voice(v, edge))
+                .unwrap_or_else(|| Choice::new(id, id, "")),
+        );
+    }
+    list.extend(candidates.into_iter().map(|v| Choice::voice(v, edge)));
+    let warning = policy.resolve(kind, locale, voices, false).issue;
+    (list, warning)
+}
+
 fn options(
     voices: &[TtsVoice],
     engine: Engine,
-    seed3: bool,
+    policy: &Policy,
+    kind: ReadKind,
     filter: &str,
     target: &str,
     ordinary: &str,
-    override_id: &str,
 ) -> Options {
     let edge = engine == Engine::Edge;
-    let target = primary(target);
-    let effective = if override_id.is_empty() {
-        ordinary
-    } else {
-        override_id
-    };
-    let mut warning = None;
+    let (translated, warning) = scope_options(voices, policy, kind, target);
     let mut codes = Vec::new();
     let mut normal = vec![];
-    let mut translated = vec![];
     let mut has_current = false;
-    let mut explicit = None;
     for v in voices {
-        let code = primary(&v.language);
+        let code = routing::primary(v).to_owned();
         let choice = Choice::voice(v, edge);
         has_current |= v.id == ordinary;
-        if v.id == override_id {
-            explicit = Some(choice.clone());
-        }
-        let cantonese = engine == Engine::Deepgram && code == "yue" && target == "zh";
-        if seed3 || code.is_empty() || code == target || cantonese {
-            translated.push(choice.clone());
-        } else if v.id == effective {
-            warning = Some(tr_format!(
-                "当前音色「{}」的语言为 {}，与目标语言不一致，读外语可能效果不佳。",
-                "The current voice “{}” uses {}. Choose a voice matching the target language for better pronunciation.",
-                v.name,
-                v.language
-            ));
-        }
         if filter.is_empty() || code == filter {
             normal.push(choice);
         }
-        if !code.is_empty() {
+        if !code.is_empty() && code != "mul" {
             codes.push(code);
         }
     }
@@ -202,29 +249,12 @@ fn options(
     if edge {
         let key = |v: &Choice| (v.order, v.label.clone());
         normal.sort_by_key(key);
-        translated.sort_by_key(key);
     } else if engine.id() == "system" {
         normal.insert(0, Choice::new("", tr("系统默认（Siri）"), ""));
-        if effective.is_empty() {
-            warning=Some(tr("系统默认音色跟随 macOS「朗读内容」的语言设置，建议为翻译朗读单独选择目标语言音色。").into());
-        }
     }
     if !ordinary.is_empty() && !has_current && filter.is_empty() {
         normal.insert(0, Choice::new(ordinary, ordinary, ""));
     }
-    if !override_id.is_empty() && !translated.iter().any(|v| v.id == override_id) {
-        if explicit.is_none()
-            && !voices.is_empty()
-            && !matches!(engine, Engine::Azure | Engine::Aliyun)
-        {
-            warning = Some(tr("已保存的译文音色不在当前列表中，请重新选择。").into());
-        }
-        translated.insert(
-            0,
-            explicit.unwrap_or_else(|| Choice::new(override_id, override_id, "")),
-        );
-    }
-    translated.insert(0, Choice::new("", tr("沿用普通朗读音色"), ""));
     Options {
         languages,
         normal,
@@ -234,11 +264,18 @@ fn options(
 }
 
 pub struct Pickers {
+    has_filter: bool,
+    pub common: Vec<String>,
     languages: Entity<Picker>,
     normal: Entity<Picker>,
     translated: Entity<Picker>,
+    summary: Entity<Picker>,
+    languages_by_code: Vec<(String, Entity<Picker>)>,
+    pub available: Vec<String>,
+    pub summary_locale: String,
+    pub summary_warning: Option<routing::Issue>,
     current: String,
-    pub warning: Option<String>,
+    pub warning: Option<routing::Issue>,
 }
 
 struct Catalog {
@@ -402,7 +439,7 @@ impl Picker {
 #[derive(IntoElement)]
 struct Select {
     state: Entity<Picker>,
-    id: &'static str,
+    id: SharedString,
     label: &'static str,
     placeholder: &'static str,
     fallback: String,
@@ -475,11 +512,11 @@ impl gpui::RenderOnce for Select {
             .child(popup)
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Field {
     Language,
     Voice(Engine),
-    Translation,
+    Scoped(ReadKind, String),
 }
 fn picker(
     items: Vec<Choice>,
@@ -497,15 +534,15 @@ fn picker(
     });
     cx.observe(&state, |_, _, cx| cx.notify()).detach();
     cx.subscribe(&state, move |s, _, id: &String, cx| {
-        let edit = match field {
+        let edit = match &field {
             Field::Language => {
                 s.inputs.voice_language = id.clone();
                 s.voice_pickers = None;
                 cx.notify();
                 return;
             }
-            Field::Voice(engine) => Edit::Voice(engine, id.clone()),
-            Field::Translation => Edit::TranslateVoice(id.clone()),
+            Field::Voice(engine) => Edit::Voice(*engine, id.clone()),
+            Field::Scoped(kind, locale) => Edit::VoiceFor(*kind, locale.clone(), id.clone()),
         };
         let _ = s.bus.try_send(Event::Inputs(Action::Save(edit)));
     })
@@ -518,19 +555,88 @@ impl Pickers {
         read: &Preferences,
         voices: &[TtsVoice],
         filter: &str,
+        show_all: bool,
+        summary_language: &str,
         cx: &mut Context<Shell>,
     ) -> Self {
         let id = read.plan.request.voice.as_deref().unwrap_or_default();
         let translated = read.voice_override.as_deref().unwrap_or_default();
+        let policy = &read.policy;
         let opts = options(
             voices,
             engine,
-            engine == Engine::Volcengine && read.seed == voicex_core::settings::SeedTtsModel::V3,
+            policy,
+            ReadKind::Translate,
             filter,
             &read.target,
             id,
-            translated,
         );
+        let mut available: Vec<_> = voices
+            .iter()
+            .map(routing::primary)
+            .chain(
+                voices
+                    .iter()
+                    .flat_map(|v| v.secondary.iter().map(|t| speech_language(t))),
+            )
+            .chain(policy.extra_languages().iter().copied())
+            .filter(|l| !matches!(*l, "" | "mul"))
+            .map(str::to_string)
+            .collect();
+        available.sort();
+        available.dedup();
+        available.sort_by_key(|l| language(l).2);
+        let summary_locale = policy.summary.clone().unwrap_or_else(|| {
+            if summary_language.is_empty() {
+                policy.ui.clone()
+            } else {
+                summary_language.to_owned()
+            }
+        });
+        let (summary_choices, summary_warning) =
+            scope_options(voices, policy, ReadKind::Summary, &summary_locale);
+        let summary = picker(
+            summary_choices,
+            policy
+                .selected(ReadKind::Summary, speech_language(&summary_locale))
+                .unwrap_or_default(),
+            Field::Scoped(ReadKind::Summary, summary_locale.clone()),
+            cx,
+        );
+        let mut common = Vec::new();
+        for l in [
+            speech_language(&policy.ui),
+            "zh",
+            "en",
+            speech_language(&read.target),
+            speech_language(&summary_locale),
+        ] {
+            if !common.iter().any(|code| code == l) && available.iter().any(|v| v == l) {
+                common.push(l.to_owned());
+            }
+        }
+        let mut languages_by_code = Vec::new();
+        if policy.automatic {
+            for code in common
+                .iter()
+                .chain(&policy.saved.pinned)
+                .chain(policy.saved.languages.keys())
+                .chain(available.iter().filter(|_| show_all))
+                .map(String::as_str)
+            {
+                if languages_by_code.iter().any(|(k, _)| k == code) {
+                    continue;
+                }
+                let (items, _) = scope_options(voices, policy, ReadKind::Read, code);
+                let state = picker(
+                    items,
+                    policy.selected(ReadKind::Read, code).unwrap_or_default(),
+                    Field::Scoped(ReadKind::Read, code.into()),
+                    cx,
+                );
+                languages_by_code.push((code.to_owned(), state));
+            }
+        }
         // A language filter hides non-matching rows without changing the saved voice.
         let current = voices
             .iter()
@@ -538,17 +644,65 @@ impl Pickers {
             .map(|v| Choice::voice(v, engine == Engine::Edge).label.to_string())
             .unwrap_or_else(|| id.to_string());
         Self {
+            has_filter: matches!(
+                engine,
+                Engine::Edge | Engine::Azure | Engine::Volcengine | Engine::Deepgram
+            ) || opts.languages.len() > 2,
+            common,
             languages: picker(opts.languages, filter, Field::Language, cx),
             normal: picker(opts.normal, id, Field::Voice(engine), cx),
-            translated: picker(opts.translated, translated, Field::Translation, cx),
+            translated: picker(
+                opts.translated,
+                translated,
+                Field::Scoped(ReadKind::Translate, read.target.clone()),
+                cx,
+            ),
+            summary,
+            summary_locale,
+            summary_warning,
+            languages_by_code,
+            available,
             current,
             warning: opts.warning,
         }
     }
+    pub fn scoped(&self, code: Option<&str>, locked: bool, cx: &App) -> impl IntoElement + use<> {
+        let (state, id, label) = if let Some(code) = code {
+            (
+                &self
+                    .languages_by_code
+                    .iter()
+                    .find(|(k, _)| k == code)
+                    .unwrap()
+                    .1,
+                format!("preferred-voice-{code}"),
+                tr("首选音色"),
+            )
+        } else {
+            (&self.summary, "summary-voice".into(), tr("概要音色"))
+        };
+        dropdown::frame(cx, inputs::FIELD_WIDTH, locked)
+            .flex_1()
+            .min_w_0()
+            .child(Select {
+                state: state.clone(),
+                id: id.into(),
+                label,
+                locked,
+                placeholder: tr("搜索语言、音色名称或 ID"),
+                fallback: tr("选择音色").into(),
+            })
+    }
+    pub fn has_language_filter(&self) -> bool {
+        self.has_filter
+    }
+    pub fn shown(&self) -> impl Iterator<Item = &str> {
+        self.languages_by_code.iter().map(|(k, _)| k.as_str())
+    }
     pub fn language(&self, locked: bool, cx: &App) -> impl IntoElement + use<> {
         dropdown::frame(cx, inputs::FIELD_WIDTH, locked).child(Select {
             state: self.languages.clone(),
-            id: "voice-language",
+            id: "voice-language".into(),
             label: tr("音色语言"),
             placeholder: tr("搜索语言"),
             fallback: tr("全部语言").into(),
@@ -566,7 +720,7 @@ impl Pickers {
             .min_w_0()
             .child(Select {
                 state: state.clone(),
-                id,
+                id: id.into(),
                 label,
                 locked,
                 placeholder: tr("搜索语言、音色名称或 ID"),
@@ -582,6 +736,41 @@ impl Pickers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn options(
+        voices: &[TtsVoice],
+        engine: Engine,
+        seed3: bool,
+        filter: &str,
+        target: &str,
+        ordinary: &str,
+        override_id: &str,
+    ) -> Options {
+        let mut s = voicex_core::settings::AppSettings {
+            tts_provider_type: engine.id().into(),
+            volc_tts_model: if seed3 {
+                voicex_core::settings::SeedTtsModel::V3
+            } else {
+                voicex_core::settings::SeedTtsModel::V2
+            },
+            tts_translate_target_language: target.into(),
+            tts_legacy_voice_target: target.into(),
+            ..Default::default()
+        };
+        *crate::tts::voice::provider_voice_slot(&mut s) = ordinary.into();
+        s.tts_translate_voice_overrides.insert(
+            crate::tts::voice::translate_voice_key(&s),
+            override_id.into(),
+        );
+        super::options(
+            voices,
+            engine,
+            &Policy::new(&s),
+            ReadKind::Translate,
+            filter,
+            target,
+            ordinary,
+        )
+    }
     fn voices() -> Vec<TtsVoice> {
         [
             ("zh-CN", "Xiaoxiao"),
@@ -591,6 +780,7 @@ mod tests {
         ]
         .into_iter()
         .map(|(tag, name)| TtsVoice {
+            secondary: Vec::new(),
             id: format!("{tag}-{name}Neural"),
             name: format!("Microsoft {name} Online (Natural) - {tag}"),
             language: tag.into(),
@@ -600,6 +790,7 @@ mod tests {
     #[test]
     fn deepgram_cantonese_is_searchable_and_available_for_chinese_translation() {
         let voice = TtsVoice {
+            secondary: Vec::new(),
             id: "flux-manlok-zh".into(),
             name: "Manlok".into(),
             language: "yue-HK".into(),
@@ -645,6 +836,7 @@ mod tests {
     #[test]
     fn custom_voices_are_searchable_for_reading_and_translation_without_a_locale() {
         let voice = TtsVoice {
+            secondary: Vec::new(),
             id: "cosyvoice-v3.5-flash-vd-news-123".into(),
             name: "vd-news-123".into(),
             language: String::new(),
@@ -653,7 +845,7 @@ mod tests {
         assert_eq!(opts.normal[0].id, "saved-id");
         assert!(opts.normal[1].matches("news"));
         assert_eq!(opts.translated[1].id, opts.normal[1].id);
-        assert!(opts.warning.is_none());
+        assert!(opts.warning.is_some());
     }
 
     #[test]

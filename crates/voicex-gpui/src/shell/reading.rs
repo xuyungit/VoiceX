@@ -7,7 +7,7 @@ use crate::i18n::tr;
 use crate::{
     hotkey,
     inputs::{Action, Edit, Shortcut},
-    reading::{Engine, Preferences, Prompts},
+    reading::{Engine, Preferences, Prompts, routing::Issue},
     tts::{Detail, llm_stage::LANGUAGES, reading::ReadKind},
 };
 
@@ -70,7 +70,7 @@ impl ReadingTab {
         }
     }
     pub(crate) fn needs_voices(self) -> bool {
-        matches!(self, Self::Voice | Self::Mode(ReadKind::Translate))
+        !matches!(self, Self::Mode(ReadKind::Read))
     }
 }
 
@@ -121,7 +121,7 @@ impl Form {
                 ),
                 input(
                     read.voice_override.as_deref().unwrap_or_default(),
-                    tr("沿用普通朗读音色"),
+                    tr("跟随声音设置"),
                 ),
             ]
         });
@@ -258,7 +258,7 @@ impl Form {
             );
         }
         if self.setup.is_none() && engine == Engine::AssemblyAi {
-            let mut languages = vec![(tr("跟随音色").to_owned(), String::new())];
+            let mut languages = vec![(tr("自动（跟随原文）").to_owned(), String::new())];
             for v in voicex_core::settings::ASSEMBLYAI_VOICES.iter() {
                 if languages.iter().any(|(_, id)| id == &v.language) {
                     continue;
@@ -268,16 +268,20 @@ impl Form {
                 languages.push((label.to_owned(), v.language.clone()));
             }
             body = body.child(
-                setting(cx, tr("朗读语言"), tr("可让不同音色朗读同一种语言。"), true).child(
-                    selection(
-                        "assemblyai-language",
-                        locked,
-                        languages.into_iter(),
-                        read.assemblyai_language.clone(),
-                        |s, v, w, cx| s.switch_speech(Edit::AssemblyLanguage(v), w, cx),
-                        cx,
-                    ),
-                ),
+                setting(
+                    cx,
+                    tr("发音语言"),
+                    tr("普通朗读时提示引擎如何发音，原文保持不变。翻译和概要按输出语言发音。"),
+                    true,
+                )
+                .child(selection(
+                    "assemblyai-language",
+                    locked,
+                    languages.into_iter(),
+                    read.assemblyai_language.clone(),
+                    |s, v, w, cx| s.switch_speech(Edit::AssemblyLanguage(v), w, cx),
+                    cx,
+                )),
             );
         }
         if self.setup.is_none() && matches!(engine, Engine::Gemini | Engine::OpenAi) {
@@ -601,6 +605,267 @@ impl Shell {
         ))
     }
 
+    fn missing_voice_files(
+        &self,
+        read: &Preferences,
+        kind: ReadKind,
+        locale: &str,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        if read.engine != Some(Engine::NeuTts) {
+            return None;
+        }
+        let voices = self.inputs.voices.as_deref()?;
+        let decision = read.policy.resolve(kind, locale, voices, false);
+        if decision.issue.is_some() {
+            return None;
+        }
+        let mut selection = read.neutts.clone();
+        decision.id.clone_into(&mut selection.main);
+        let needed = selection.required().ok()?;
+        let inventory = crate::tts::neutts::models().ok()?.cached_status().ok()?;
+        let missing = needed
+            .iter()
+            .find(|id| !inventory.models.iter().any(|m| m.id == **id && m.installed))?;
+        let missing = if *missing == crate::tts::neutts::DICTIONARY {
+            "Open JTalk"
+        } else {
+            neutts::language(missing)
+        };
+        let message = tr_format!(
+            "缺少朗读文件 · {missing}",
+            "Missing speech files · {missing}"
+        );
+        let id = gpui_kit::SharedString::from(format!("voice-files-{}-{locale}", kind.as_str()));
+        Some(
+            inputs::row_base(cx, false).child(hint(cx, message)).child(
+                Button::new(id)
+                    .small()
+                    .label(tr("管理文件"))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        let needed = needed.clone();
+                        s.after_draft(w, cx, move |s, w, cx| {
+                            s.open_local_files(
+                                super::services::LocalEngine::Reading(Engine::NeuTts),
+                                w,
+                                cx,
+                            );
+                            s.services.library.voice_packages = Some(needed.clone());
+                        })
+                    })),
+            ),
+        )
+    }
+
+    fn sample_button(
+        &self,
+        id: gpui_kit::SharedString,
+        kind: ReadKind,
+        locale: &str,
+        locked: bool,
+        cx: &Context<Self>,
+    ) -> Button {
+        let locale = locale.to_owned();
+        Button::new(id)
+            .small()
+            .ghost()
+            .icon(IconName::Play)
+            .tooltip(tr("试听"))
+            .accessibility_label(tr("试听"))
+            .disabled(locked)
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.flush_form(cx);
+                let _ = s
+                    .bus
+                    .try_send(Event::Inputs(Action::PreviewLanguage(kind, locale.clone())));
+            }))
+    }
+
+    fn voice_filter(&self, body: Div, locked: bool, cx: &Context<Self>) -> Div {
+        let Some(pickers) = self
+            .voice_pickers
+            .as_ref()
+            .filter(|p| p.has_language_filter())
+        else {
+            return body;
+        };
+        body.child(
+            setting(
+                cx,
+                tr("音色语言"),
+                tr("只按主要语言筛选常用音色，不改变朗读语言或语言偏好。"),
+                true,
+            )
+            .child(pickers.language(locked, cx)),
+        )
+    }
+
+    fn voice_rules(
+        &self,
+        mut body: Div,
+        read: &Preferences,
+        locked: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let policy = &read.policy;
+        let help = if policy.automatic {
+            tr("优先使用已指定的音色，其余语言由当前模型推荐。无法判断语言时使用常用音色。")
+        } else {
+            tr("已单独指定的译文和概要音色仍然生效。")
+        };
+        body = body.child(setting(cx, tr("音色选择"), help, true).child(selection(
+            "voice-strategy",
+            locked,
+            [
+                (tr("按朗读语言匹配").to_string(), true),
+                (tr("固定使用常用音色").to_string(), false),
+            ],
+            policy.automatic,
+            |s, on, _, cx| s.speech_change(Edit::AutomaticVoice(on), cx),
+            cx,
+        )));
+        let Some(p) = self.voice_pickers.as_ref().filter(|_| policy.automatic) else {
+            return body;
+        };
+        let rest: Vec<_> = p
+            .available
+            .iter()
+            .filter(|l| !p.shown().any(|shown| shown == l.as_str()))
+            .map(|l| (neutts::language(l).to_owned(), l.clone()))
+            .collect();
+        let expanded = self.inputs.show_all_voices;
+        let can_expand = !rest.is_empty() || expanded;
+        body = body.child(
+            inputs::row_base(cx, true)
+                .child(inputs::label(
+                    cx,
+                    tr("语言与音色"),
+                    tr("三种朗读共用。译文和概要也可以单独指定。"),
+                ))
+                .when(!rest.is_empty(), |d| {
+                    d.child(selection(
+                        "add-voice-language",
+                        locked,
+                        std::iter::once((tr("＋ 添加语言").into(), String::new())).chain(rest),
+                        String::new(),
+                        |s, l, _, cx| {
+                            if !l.is_empty() {
+                                s.speech_change(Edit::PinVoiceLanguage(l, true), cx);
+                            }
+                        },
+                        cx,
+                    ))
+                }),
+        );
+        for l in p.shown() {
+            let custom = policy.saved.languages.contains_key(l);
+            let extra =
+                policy.saved.pinned.contains(l) || (custom && !p.common.iter().any(|v| v == l));
+            let missing = self.missing_voice_files(read, ReadKind::Read, l, cx);
+            let issue = policy
+                .resolve(
+                    ReadKind::Read,
+                    l,
+                    self.inputs.voices.as_deref().unwrap_or_default(),
+                    false,
+                )
+                .issue;
+            body = body
+                .child(
+                    inputs::row_base(cx, true)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_size(px(inputs::FONT))
+                                .child(neutts::language(l).to_string())
+                                .when(custom, |d| d.child(hint(cx, tr("用户指定")))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .w(px(inputs::FIELD_WIDTH))
+                                .child(p.scoped(Some(l), locked, cx))
+                                .child(self.sample_button(
+                                    format!("sample-language-{l}").into(),
+                                    ReadKind::Read,
+                                    l,
+                                    locked
+                                        || missing.is_some()
+                                        || issue.and_then(Issue::blocked_label).is_some(),
+                                    cx,
+                                ))
+                                .when(extra || custom, |d| {
+                                    let code = l.to_owned();
+                                    let label = if extra {
+                                        tr("删除语言并恢复自动")
+                                    } else {
+                                        tr("恢复自动")
+                                    };
+                                    let b = Button::new(gpui_kit::SharedString::from(format!(
+                                        "clear-voice-{l}"
+                                    )))
+                                    .small()
+                                    .ghost()
+                                    .disabled(locked)
+                                    .tooltip(label)
+                                    .accessibility_label(label)
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        if extra {
+                                            s.inputs.show_all_voices = false;
+                                        }
+                                        s.speech_change(
+                                            Edit::PinVoiceLanguage(code.clone(), false),
+                                            cx,
+                                        );
+                                    }));
+                                    d.child(if extra {
+                                        b.label("−")
+                                    } else {
+                                        b.icon(IconName::RefreshCw)
+                                    })
+                                }),
+                        ),
+                )
+                .children(missing)
+                .when_some(issue, |d, issue| d.child(hint(cx, issue.message())));
+        }
+        if can_expand {
+            body = body.child(
+                inputs::row_base(cx, true).child(
+                    Button::new("all-voice-languages")
+                        .ghost()
+                        .small()
+                        .icon(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .label(if expanded {
+                            tr("收起语言列表")
+                        } else {
+                            tr("查看全部可配置语言")
+                        })
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.inputs.show_all_voices = !s.inputs.show_all_voices;
+                            s.voice_pickers = None;
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        if p.available.is_empty() {
+            body = body.child(hint(
+                cx,
+                tr("当前目录没有标注语言的音色。可在翻译或概要中手动指定。"),
+            ));
+        }
+        body
+    }
+
     pub(crate) fn needs_voice_list(&self) -> bool {
         self.services.reading_tab.needs_voices()
     }
@@ -610,33 +875,39 @@ impl Shell {
             || tr("请选择朗读引擎").to_owned(),
             |engine| {
                 let request = &read.plan.request;
-                let explicit = (kind == ReadKind::Translate)
-                    .then_some(read.voice_override.as_deref())
-                    .flatten()
-                    .filter(|id| engine != Engine::NeuTts || neutts::compatible(read, id));
-                let voice =
-                    if engine == Engine::NeuTts && kind != ReadKind::Read && explicit.is_none() {
-                        tr("按目标语言选择").to_owned()
-                    } else {
-                        let id = explicit.or(request.voice.as_deref()).unwrap_or_default();
-                        self.inputs
-                            .voices
-                            .as_deref()
-                            .and_then(|list| list.iter().find(|v| v.id == id))
-                            .map(|v| super::voices::short_name(v, engine).to_owned())
-                            .unwrap_or_else(|| {
-                                if id.is_empty() {
-                                    tr("系统默认（Siri）").into()
-                                } else {
-                                    id.to_owned()
-                                }
-                            })
-                    };
+                let locale = match kind {
+                    ReadKind::Read => None,
+                    ReadKind::Translate => Some(read.target.as_str()),
+                    ReadKind::Summary => read.policy.summary.as_deref(),
+                };
+                let rows = self.inputs.voices.as_deref().unwrap_or_default();
+                let policy = &read.policy;
+                let decision = locale.map(|l| policy.resolve(kind, l, rows, false));
+                let id = decision.as_ref().map(|d| d.id).unwrap_or(&policy.base);
+                let voice = if let Some(label) = decision
+                    .and_then(|d| d.issue)
+                    .and_then(Issue::blocked_label)
+                {
+                    label.to_owned()
+                } else if locale.is_none()
+                    && (read.policy.automatic
+                        || kind == ReadKind::Summary && !read.policy.saved.summaries.is_empty())
+                {
+                    tr("按原文语言选择").to_owned()
+                } else if id.is_empty() {
+                    tr("系统默认（Siri）").to_owned()
+                } else {
+                    rows.iter()
+                        .find(|v| v.id == id)
+                        .map(|v| super::voices::short_name(v, engine))
+                        .unwrap_or(id)
+                        .to_owned()
+                };
                 let mut parts = vec![engine.label().to_owned(), voice];
                 if let Some(rate) = request.rate {
                     parts.push(format!("{:.2}×", rate * 2.));
                 }
-                let volume = if engine.id() == "system" && explicit.is_some() {
+                let volume = if engine.id() == "system" && !id.is_empty() {
                     Some(read.system_volume)
                 } else {
                     request.volume
@@ -910,19 +1181,7 @@ impl Shell {
                         engine == Engine::Aliyun && aliyun::supports_custom_voices(&read.aliyun);
                     let missing_key =
                         (account_voices || engine == Engine::Azure) && read.catalog_scope.is_none();
-                    if matches!(engine, Engine::Edge | Engine::Azure | Engine::Deepgram)
-                        && let Some(pickers) = pickers
-                    {
-                        body = body.child(
-                            setting(
-                                cx,
-                                tr("音色语言"),
-                                tr("只筛选普通朗读可选的音色，不会改变当前音色或翻译目标。"),
-                                true,
-                            )
-                            .child(pickers.language(locked || waiting, cx)),
-                        );
-                    }
+                    body = self.voice_filter(body, locked || waiting, cx);
                     let refresh = Button::new("refresh-voices")
                         .icon(gpui_kit::component::IconName::RefreshCw)
                         .small()
@@ -940,7 +1199,7 @@ impl Shell {
                         .child(
                             setting(
                                 cx,
-                                tr("音色"),
+                                tr("常用音色"),
                                 if account_voices {
                                     tr("保存密钥后可选择当前模型的专属音色，也可以手填 ID。")
                                 } else {
@@ -980,6 +1239,9 @@ impl Shell {
                     .pb_2(),
                 )
                         });
+                }
+                if form.neu.is_none() {
+                    body = self.voice_rules(body, read, locked, cx);
                 }
                 body = body.when_some(form.instruction.as_ref(), |d, f| {
                     d.child(
@@ -1172,15 +1434,20 @@ impl Shell {
                 });
             }
             let common = panel(cx)
-                .when(!say || read.voice_override.is_some(), |d| {
-                    d.child(option(
-                        "captions",
-                        tr("朗读字幕"),
-                        tr("在悬浮窗中显示当前朗读的句子。"),
-                        plan.captions,
-                        Edit::Captions(!plan.captions),
-                    ))
-                })
+                .when(
+                    !say || read.policy.automatic
+                        || read.voice_override.is_some()
+                        || !read.policy.saved.summaries.is_empty(),
+                    |d| {
+                        d.child(option(
+                            "captions",
+                            tr("朗读字幕"),
+                            tr("在悬浮窗中显示当前朗读的句子。"),
+                            plan.captions,
+                            Edit::Captions(!plan.captions),
+                        ))
+                    },
+                )
                 .child(option(
                     "read-clipboard",
                     tr("没有可读选区时朗读剪贴板"),
@@ -1310,6 +1577,81 @@ impl Shell {
                     cx,
                 )),
             )
+            .when_some(pickers, |mut d, p| {
+                let missing =
+                    self.missing_voice_files(read, ReadKind::Summary, &p.summary_locale, cx);
+                if read.policy.summary.is_none() {
+                    let mut choices: Vec<_> = p
+                        .available
+                        .iter()
+                        .filter(|v| !v.contains('-'))
+                        .cloned()
+                        .collect();
+                    for l in read
+                        .policy
+                        .saved
+                        .summaries
+                        .keys()
+                        .chain([&p.summary_locale])
+                    {
+                        let l = crate::tts::reading::speech_language(l);
+                        if !choices.iter().any(|v| v == l) {
+                            choices.push(l.into())
+                        }
+                    }
+                    d = d.child(
+                        setting(
+                            cx,
+                            tr("设置哪种语言的音色"),
+                            tr("此处只选择要编辑的语言，不改变概要语言。"),
+                            true,
+                        )
+                        .child(selection(
+                            "summary-voice-language",
+                            locked,
+                            choices
+                                .into_iter()
+                                .map(|l| (neutts::language(&l).to_string(), l)),
+                            crate::tts::reading::speech_language(&p.summary_locale).to_owned(),
+                            |s, l, _, cx| {
+                                s.inputs.summary_voice_language = l;
+                                s.voice_pickers = None;
+                                cx.notify()
+                            },
+                            cx,
+                        )),
+                    );
+                }
+                d.child(
+                    setting(
+                        cx,
+                        tr("概要音色"),
+                        tr("只用于这个语言的概要，不影响译文和普通朗读。"),
+                        true,
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .w(px(inputs::FIELD_WIDTH))
+                            .child(p.scoped(None, locked || waiting, cx))
+                            .child(self.sample_button(
+                                "sample-summary".into(),
+                                ReadKind::Summary,
+                                &p.summary_locale,
+                                locked
+                                    || missing.is_some()
+                                    || p.summary_warning.and_then(Issue::blocked_label).is_some(),
+                                cx,
+                            )),
+                    ),
+                )
+                .children(missing)
+                .when_some(p.summary_warning, |d, issue| {
+                    d.child(hint(cx, issue.message()))
+                })
+            })
             .child(
                 inputs::row_base(cx, false)
                     .child(detail_label)
@@ -1355,28 +1697,44 @@ impl Shell {
                     locked,
                     languages(),
                     read.target.clone(),
-                    |s, target, _, cx| s.speech_change(Edit::Target(target), cx),
+                    |s, target, _, cx| {
+                        s.speech_change(Edit::Target(target), cx);
+                        if let Some(form) = s.speech_form.as_mut() {
+                            form.manual[1] = false;
+                        }
+                    },
                     cx,
                 )),
             )
             .when(read.engine.is_some(), |d| {
-                if read.engine == Some(Engine::QwenMlx) {
-                    return qwen::translation(d, read, locked, cx);
-                }
-                if read.engine == Some(Engine::NeuTts) {
-                    return neutts::translation(d, read, locked, cx);
-                }
+                let missing = self.missing_voice_files(read, ReadKind::Translate, &read.target, cx);
                 d.child(
                     setting(
                         cx,
                         tr("译文音色"),
-                        tr("可为目标语言单独选音色，留空沿用普通朗读音色。"),
+                        tr("只用于当前译文语言，切换回来会恢复。"),
                         true,
                     )
-                    .child(voice(true)),
+                    .child(
+                        voice(true).child(
+                            self.sample_button(
+                                "sample-translation".into(),
+                                ReadKind::Translate,
+                                &read.target,
+                                locked
+                                    || missing.is_some()
+                                    || pickers
+                                        .and_then(|p| p.warning)
+                                        .and_then(Issue::blocked_label)
+                                        .is_some(),
+                                cx,
+                            ),
+                        ),
+                    ),
                 )
-                .when_some(pickers.and_then(|p| p.warning.as_ref()), |d, msg| {
-                    d.child(hint(cx, msg.clone()))
+                .children(missing)
+                .when_some(pickers.and_then(|p| p.warning), |d, issue| {
+                    d.child(hint(cx, issue.message()))
                 })
             })
             .child(self.reading_limit(ReadKind::Translate, read, locked, cx))
@@ -1401,7 +1759,7 @@ impl Shell {
             .child(option(
                 "preprocess",
                 tr("普通朗读前整理文字"),
-                tr("先使用所选大模型整理文字，再交给朗读引擎。"),
+                tr("将表格、长路径等整理为适合朗读的表达，保留原文语言。"),
                 read.preprocess,
                 Edit::Preprocess(!read.preprocess),
             ))
@@ -1414,7 +1772,11 @@ impl Shell {
         page.child(match tab {
             ReadingTab::Mode(ReadKind::Translate) => translate,
             ReadingTab::Mode(ReadKind::Summary) => processing,
-            ReadingTab::Mode(ReadKind::Read) => group(tr("朗读前整理"), preprocess),
+            ReadingTab::Mode(ReadKind::Read) => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(group(tr("朗读前整理"), preprocess)),
             ReadingTab::Voice => unreachable!(),
         })
         .child(hint(

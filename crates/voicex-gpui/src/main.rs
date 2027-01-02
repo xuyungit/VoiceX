@@ -117,6 +117,7 @@ enum Event {
     #[cfg(windows)]
     MainShown,
     ReadStarted(u64, reading::Started),
+    RepeatReading(u64, String),
     ReadTick(u64),
     Captured(u64, asr::batch::Recording),
     Transcript(u64, asr::AsrEvent),
@@ -882,6 +883,7 @@ impl Lab {
             }
             Event::Preview => self.start(Instant::now(), Source::Preview, cx)?,
             Event::Probe => self.start(Instant::now(), Source::Meter, cx)?,
+            Event::RepeatReading(epoch, lang) => self.repeat_reading(epoch, &lang, cx)?,
             Event::ReadSelection(kind, target) => self.toggle_reading(kind, target, cx)?,
             Event::StopReading if self.reader.is_some() => self.stop(id, cx)?,
             #[cfg(windows)]

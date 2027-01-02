@@ -29,7 +29,7 @@ pub const AUTO: &str = "auto";
 // The picker, worker and preview use the same set of CustomVoice languages.
 pub struct Language {
     pub code: &'static str,
-    name: &'static str,
+    pub(super) name: &'static str,
     preview: &'static str,
 }
 
@@ -222,6 +222,7 @@ impl CloudProvider for Backend {
         Ok(VOICES
             .iter()
             .map(|v| TtsVoice {
+                secondary: Vec::new(),
                 id: v.id.clone(),
                 name: v.name(),
                 language: v.locale.clone(),

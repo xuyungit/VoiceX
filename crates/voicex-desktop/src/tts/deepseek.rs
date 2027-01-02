@@ -39,6 +39,7 @@ impl CloudProvider for DeepSeekBackend {
         Ok(VOICES
             .iter()
             .map(|(id, name)| TtsVoice {
+                secondary: Vec::new(),
                 id: (*id).into(),
                 name: (*name).into(),
                 language: "mul".into(),

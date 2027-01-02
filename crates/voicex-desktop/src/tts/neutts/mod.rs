@@ -37,6 +37,7 @@ impl CloudProvider for Backend {
     fn voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
         Ok(voices()
             .map(|(l, v)| TtsVoice {
+                secondary: Vec::new(),
                 id: v.id.clone(),
                 name: v.name.clone(),
                 language: l.to_string(),
@@ -140,11 +141,20 @@ fn worker(rx: mpsc::Receiver<Command>) {
     }
 }
 
+impl Selection {
+    // A bilingual session already holds a verified English handle and its
+    // package lease. Use it directly for an English document, keeping the
+    // primary session warm for the next CJK document.
+    fn can_render(&self, next: &Self) -> bool {
+        self == next || (self.dual_active() && self.english == next.main)
+    }
+}
+
 impl Job {
     fn run(&self, session: &mut Option<native::Session>) -> Result<(), String> {
         if session
             .as_ref()
-            .is_none_or(|s| s.selection != self.selected)
+            .is_none_or(|s| !s.selection.can_render(&self.selected))
         {
             *session = None;
             *session = Some(native::Session::open(models()?, &self.selected)?);
@@ -162,6 +172,7 @@ impl Job {
         let mut index = 0;
         let result = render(
             engine,
+            &self.selected,
             &self.text,
             self.rate,
             |caption, samples| {
@@ -187,6 +198,7 @@ impl Job {
 // published at its first PCM block, not when generating the next request.
 fn render(
     engine: &native::Session,
+    selected: &Selection,
     text: &str,
     rate: Option<f32>,
     mut sink: impl FnMut(Option<&str>, &[f32]) -> bool,
@@ -194,8 +206,9 @@ fn render(
 ) -> Result<(), String> {
     let mut tempo = PlaybackTempo::from_rate(rate);
     let mut any = false;
-    let dual = engine.selection.dual_active();
-    let chinese = dual && engine.selection.language()? == "zh";
+    let english_only = engine.selection.main != selected.main;
+    let dual = selected.dual_active();
+    let chinese = dual && selected.language()? == "zh";
     for line in super::local_speech_pieces(text, None) {
         let mut caption = Some(line.trim());
         let mut emit = |pcm: &[f32]| {
@@ -215,7 +228,7 @@ fn render(
                 continue;
             }
             let mut result = Ok(true);
-            let complete = engine.speak(part.english, part.text, |samples| {
+            let complete = engine.speak(english_only || part.english, part.text, |samples| {
                 if cancel() {
                     return false;
                 }
@@ -240,6 +253,22 @@ fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reuse_only_the_loaded_english_voice() {
+        let mut base = Selection {
+            main: "mei".into(),
+            english: "amelia".into(),
+            dual: true,
+        };
+        let mut next = base.clone();
+        next.main = "amelia".into();
+        assert!(base.can_render(&next));
+        base.dual = false;
+        assert!(!base.can_render(&next));
+        base.dual = true;
+        next.main = "oscar".into();
+        assert!(!base.can_render(&next));
+    }
     #[test]
     fn long_reads_keep_words_numbers_and_original_text() {
         let text = format!(
@@ -312,6 +341,7 @@ mod tests {
             let s = selected.preview().repeat(3);
             render(
                 &session,
+                &selected,
                 &s,
                 Some(0.625),
                 |caption, pcm| {

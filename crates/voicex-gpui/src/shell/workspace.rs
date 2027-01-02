@@ -529,6 +529,8 @@ impl Shell {
                             read,
                             self.inputs.voices.as_deref().unwrap_or_default(),
                             &self.inputs.voice_language,
+                            self.inputs.show_all_voices,
+                            &self.inputs.summary_voice_language,
                             cx,
                         )
                     });

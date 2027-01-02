@@ -36,6 +36,7 @@ struct MenuSpec {
     locale: &'static str,
     modes: ReadingModes,
     active: bool,
+    repeat: Option<(u64, crate::reading::RepeatMenu)>,
     update: bool,
     interactive: bool,
 }
@@ -68,6 +69,30 @@ impl MenuSpec {
                 for id in reads {
                     append(id)?;
                 }
+                if let Some((epoch, options)) = self.repeat {
+                    let label = if options.cloud {
+                        i18n::tr("换语言重读（云端可能再次计费）")
+                    } else {
+                        i18n::tr("换语言重读")
+                    };
+                    let sub = tray_icon::menu::Submenu::new(label, true);
+                    for (&code, enabled) in crate::reading::SPOKEN_LANGUAGES
+                        .iter()
+                        .zip(options.languages)
+                    {
+                        if !enabled {
+                            continue;
+                        }
+                        let name = crate::shell::spoken_label(code);
+                        sub.append(&MenuItem::with_id(
+                            format!("repeat/{epoch}/{code}"),
+                            name,
+                            true,
+                            None,
+                        ))?;
+                    }
+                    menu.append(&sub)?;
+                }
                 menu.append(&PredefinedMenuItem::separator())?;
             }
             append(COPY_LAST_DICTATION)?;
@@ -83,6 +108,9 @@ impl MenuSpec {
 }
 
 fn command(id: &str) -> Option<Event> {
+    if let Some((epoch, lang)) = id.strip_prefix("repeat/").and_then(|s| s.split_once('/')) {
+        return Some(Event::RepeatReading(epoch.parse().ok()?, lang.into()));
+    }
     if let Some(kind) = ReadKind::ALL.into_iter().find(|kind| kind.action() == id) {
         return Some(Event::ReadSelection(
             kind,
@@ -111,6 +139,13 @@ impl Tray {
         self.refresh(modes, self.spec.active, self.spec.update);
     }
 
+    pub fn allow_repeat(&mut self, epoch: u64, options: crate::reading::RepeatMenu) {
+        let next = MenuSpec {
+            repeat: Some((epoch, options)),
+            ..self.spec
+        };
+        self.install_menu(next);
+    }
     pub fn reading_changed(&mut self, active: bool) {
         self.refresh(self.spec.modes, active, self.spec.update);
     }
@@ -122,11 +157,15 @@ impl Tray {
     fn refresh(&mut self, modes: ReadingModes, active: bool, update: bool) {
         let next = MenuSpec {
             modes,
+            repeat: if active { self.spec.repeat } else { None },
             active,
             update,
             locale: i18n::locale(),
             ..self.spec
         };
+        self.install_menu(next);
+    }
+    fn install_menu(&mut self, next: MenuSpec) {
         if next == self.spec {
             return;
         }
@@ -155,6 +194,7 @@ pub fn install(bus: Bus, interactive: bool) -> anyhow::Result<Tray> {
         locale: i18n::locale(),
         modes: ReadingModes::default(),
         active: false,
+        repeat: None,
         update: false,
         interactive,
     };
@@ -328,6 +368,9 @@ mod tests {
 
     #[test]
     fn selection_commands_use_the_previous_window_and_stop_replaces_all_reads() {
+        assert!(
+            matches!(command("repeat/42/ja"), Some(Event::RepeatReading(42, lang)) if lang=="ja")
+        );
         let mut s = AppSettings::default();
         assert_eq!(
             ReadingModes::from(&s).reading_ids(false),

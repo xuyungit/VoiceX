@@ -171,6 +171,7 @@ struct Synthesis<'a> {
     /// Already filtered by `accepts_instruction`; `None` sends no field.
     instruction: Option<&'a str>,
     /// Ask for per-character timing; only a `timed_chunks` model is asked.
+    language: &'static str,
     word_timestamps: bool,
 }
 
@@ -216,7 +217,7 @@ const SPECS: [ModelSpec; 5] = [
                     "voice": s.voice,
                     // Selections are routinely mixed Chinese and English, and
                     // naming one language makes the other one read badly.
-                    "language_type": "Auto",
+                    "language_type": s.language,
                 },
                 "parameters": {
                     "response_format": "mp3",
@@ -421,6 +422,7 @@ fn number_spacing_kept(chars: &[char]) -> Vec<usize> {
 }
 
 pub struct AliyunBackend {
+    pub(super) language: &'static str,
     config: AliyunConfig,
     reads: ReadSlot,
 }
@@ -429,6 +431,7 @@ impl AliyunBackend {
     pub fn new(config: AliyunConfig) -> Self {
         Self {
             config,
+            language: "Auto",
             reads: ReadSlot::default(),
         }
     }
@@ -459,6 +462,7 @@ impl CloudProvider for AliyunBackend {
             .presets()
             .iter()
             .map(|(id, name, language)| TtsVoice {
+                secondary: Vec::new(),
                 id: id.to_string(),
                 name: name.to_string(),
                 language: language.to_string(),
@@ -502,6 +506,7 @@ impl CloudProvider for AliyunBackend {
         // the request rejected outright; the `min` only guards a future spec
         // whose two limits drift past each other. Split before anything
         // starts, so `progress` can name the piece the sink is on.
+        let language = self.language;
         let instruction = instruction_for(spec, &config);
 
         let (split_limit, caption_limit) = piece_plan(spec, &voice, request.piece_limit);
@@ -525,6 +530,7 @@ impl CloudProvider for AliyunBackend {
                     &config.api_key,
                     spec,
                     &Synthesis {
+                        language,
                         text: &piece.text,
                         voice: &voice,
                         sample_rate,
@@ -574,6 +580,7 @@ pub async fn render(
             &config.api_key,
             spec,
             &Synthesis {
+                language: "Auto",
                 text: &piece.text,
                 voice: &voice,
                 sample_rate: RENDER_SAMPLE_RATE,
@@ -1158,6 +1165,7 @@ mod tests {
         // audio at the default rate — so a mix-up here would be audible only as
         // "the speed slider does nothing".
         let synthesis = Synthesis {
+            language: "Auto",
             text: "hi",
             voice: "Cherry",
             sample_rate: 24_000,
@@ -1170,6 +1178,14 @@ mod tests {
         assert_eq!(qwen3["parameters"]["speech_rate"], 1.5);
         assert_eq!(qwen3["parameters"]["response_format"], "mp3");
         assert_eq!(qwen3["input"]["language_type"], "Auto");
+        let ja = (spec_for(MODEL_QWEN3).build_body)(
+            MODEL_QWEN3,
+            &Synthesis {
+                language: "Japanese",
+                ..synthesis
+            },
+        );
+        assert_eq!(ja["input"]["language_type"], "Japanese");
         assert!(qwen3["input"].get("format").is_none());
 
         let audio = (spec_for(MODEL_QWEN_AUDIO).build_body)(MODEL_QWEN_AUDIO, &synthesis);
@@ -1222,6 +1238,7 @@ mod tests {
         }
 
         let with = Synthesis {
+            language: "Auto",
             text: "hi",
             voice: "anxiaolan_v3.1",
             sample_rate: 24_000,
@@ -1246,6 +1263,7 @@ mod tests {
         // the service runs. `stream_audio` threads `spec.id` into `build_body`,
         // and this pins that a body cannot disagree with its spec.
         let synthesis = Synthesis {
+            language: "Auto",
             text: "hi",
             voice: "Cherry",
             sample_rate: 24_000,
@@ -1317,6 +1335,7 @@ mod tests {
         );
 
         let synthesis = Synthesis {
+            language: "Auto",
             text: "hi",
             voice: "anxiaolan_v3.1",
             sample_rate: 24_000,
@@ -1759,6 +1778,7 @@ mod tests {
                 &api_key,
                 spec,
                 &Synthesis {
+                    language: "Auto",
                     text,
                     voice,
                     sample_rate: rate,
@@ -1894,6 +1914,7 @@ mod tests {
                     &api_key,
                     spec,
                     &Synthesis {
+                        language: "Auto",
                         text: "测试。",
                         voice: id,
                         sample_rate: spec.sample_rates[0],

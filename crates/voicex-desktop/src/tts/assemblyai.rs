@@ -73,6 +73,7 @@ impl CloudProvider for Backend {
         Ok(ASSEMBLYAI_VOICES
             .iter()
             .map(|v| TtsVoice {
+                secondary: Vec::new(),
                 id: v.id.clone(),
                 name: v.name.clone(),
                 language: v.locale.clone(),

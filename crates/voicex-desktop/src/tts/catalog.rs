@@ -84,6 +84,7 @@ impl Query {
     }
 
     pub async fn load(self, presets: Vec<TtsVoice>) -> Result<Vec<TtsVoice>, Error> {
+        let edge = matches!(self.source, Source::Edge);
         let regional = matches!(self.source, Source::Azure(_));
         let online = tokio::time::timeout(Duration::from_secs(15), async {
             match self.source {
@@ -105,7 +106,11 @@ impl Query {
         })
         .await
         .map_err(|_| Error::Timeout)??;
-        Ok(combine(presets, online, regional))
+        Ok(if edge {
+            online
+        } else {
+            combine(presets, online, regional)
+        })
     }
 }
 
@@ -120,6 +125,8 @@ async fn fetch<T: serde::de::DeserializeOwned>(request: RequestBuilder) -> Resul
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct AzureVoice {
+    #[serde(default)]
+    secondary_locale_list: Vec<String>,
     short_name: String,
     local_name: String,
     locale: String,
@@ -138,6 +145,7 @@ async fn azure_voices(client: &Client, url: &str, key: &str) -> Result<Vec<TtsVo
     Ok(rows
         .into_iter()
         .map(|v| TtsVoice {
+            secondary: v.secondary_locale_list,
             name: if v.local_name.is_empty() {
                 v.short_name.clone()
             } else {
@@ -208,6 +216,7 @@ async fn aliyun_voices(
                     .and_then(|s| s.strip_prefix('-'))
                     .unwrap_or(&row.voice_id);
                 voices.push(TtsVoice {
+                    secondary: Vec::new(),
                     name: name.into(),
                     id: row.voice_id,
                     language: String::new(),
@@ -227,8 +236,16 @@ async fn aliyun_voices(
 /// Azure lists the region's entire catalog. Aliyun lists only account voices.
 fn combine(mut presets: Vec<TtsVoice>, online: Vec<TtsVoice>, azure_region: bool) -> Vec<TtsVoice> {
     if azure_region {
-        let available: HashSet<_> = online.iter().map(|v| &v.id).collect();
-        presets.retain(|v| available.contains(&v.id));
+        let available: std::collections::HashMap<_, _> =
+            online.iter().map(|v| (&v.id, v)).collect();
+        presets.retain_mut(|v| {
+            if let Some(item) = available.get(&v.id) {
+                v.secondary.clone_from(&item.secondary);
+                true
+            } else {
+                false
+            }
+        });
     }
     let mut seen: HashSet<_> = presets.iter().map(|v| v.id.clone()).collect();
     presets.extend(online.into_iter().filter(|v| seen.insert(v.id.clone())));
@@ -241,6 +258,7 @@ mod tests {
 
     fn voice(id: &str) -> TtsVoice {
         TtsVoice {
+            secondary: Vec::new(),
             id: id.into(),
             name: id.into(),
             language: "en-US".into(),
@@ -324,7 +342,7 @@ mod loopback {
         let (url, task) = fixture(vec![
             (
                 200,
-                json!([{"ShortName":"en-US-JennyNeural","LocalName":"Jenny","Locale":"en-US"}]),
+                json!([{"ShortName":"en-US-JennyNeural","LocalName":"Jenny","Locale":"en-US","SecondaryLocaleList":["de-DE"]}]),
             ),
             (200, json!([])),
             (403, json!({"message":"private details"})),
@@ -334,6 +352,7 @@ mod loopback {
         let voices = azure_voices(&client, &url, "synthetic").await.unwrap();
         assert_eq!(voices[0].id, "en-US-JennyNeural");
         assert_eq!(voices[0].name, "Jenny");
+        assert_eq!(voices[0].secondary, ["de-DE"]);
         assert_eq!(
             azure_voices(&client, &url, "synthetic").await.unwrap_err(),
             Error::Invalid
