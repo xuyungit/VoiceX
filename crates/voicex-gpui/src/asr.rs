@@ -105,7 +105,7 @@ pub mod local;
 pub mod providers;
 pub mod retry;
 use providers::{Engine, Profile};
-pub(crate) use qwen_batch::qwen_audio_flash_batch_model as needs_workspace;
+pub(crate) use qwen_batch::qwen_audio_batch_model as needs_workspace;
 
 pub use voicex_desktop::asr::*;
 use voicex_desktop::audio::chunker;
@@ -609,6 +609,10 @@ impl Qwen {
     }
     pub fn audio_batch(&self) -> bool {
         self.mode != Mode::Realtime && needs_workspace(&self.batch_model)
+    }
+    pub fn supports_vocabulary_id(&self) -> bool {
+        (self.audio_realtime() && models::qwen_precompiled_vocabulary(&self.options.model))
+            || (self.audio_batch() && models::qwen_precompiled_vocabulary(&self.batch_model))
     }
     pub fn needs_space(&self) -> bool {
         self.audio_realtime() || self.audio_batch()
@@ -1120,6 +1124,40 @@ mod tests {
         );
         assert_eq!(s.qwen_asr_api_key, "fixture");
     }
+    #[test]
+    fn qwen4_supports_realtime_batch_and_mixed_refinement() {
+        let rt = "qwen-audio-4-asr-streaming";
+        let batch = "qwen-audio-4-asr";
+        assert!(realtime_models().any(|id| id == rt));
+        assert!(batch_models().any(|id| id == batch));
+        let mut s = AppSettings::default();
+        let mut q = Qwen {
+            key: "fixture".into(),
+            workspace: "fixture-space".into(),
+            options: Options {
+                model: rt.into(),
+                vocabulary: "previous-list".into(),
+                ..Default::default()
+            },
+            batch_model: batch.into(),
+            ..Default::default()
+        };
+        for mode in [Mode::Realtime, Mode::Batch, Mode::Refine] {
+            q.mode = mode;
+            assert!(!q.supports_vocabulary_id());
+            select(&mut s, Some(q.clone())).unwrap();
+            assert_eq!(Preferences::from(&s).route, Route::Qwen(mode));
+            assert_eq!(s.qwen_asr_vocabulary_id, "previous-list");
+        }
+        q.batch_model = rt.into();
+        assert!(q.validate_endpoints().is_err());
+        q.batch_model = "qwen-audio-3.1-asr-flash".into();
+        assert!(q.supports_vocabulary_id());
+        select(&mut s, Some(q)).unwrap();
+        assert_eq!(s.qwen_asr_model, rt);
+        assert!(s.qwen_asr_post_recording_refine);
+    }
+
     #[test]
     fn switching_realtime_protocol_preserves_the_regional_key_and_applies_options() {
         let mut s = AppSettings {

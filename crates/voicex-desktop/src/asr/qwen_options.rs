@@ -58,6 +58,29 @@ pub(crate) fn language_hints(raw: &str, supports_multiple: bool) -> Vec<String> 
         .collect()
 }
 
+pub(super) fn apply_vocabulary(
+    parameters: &mut Value,
+    model: &str,
+    hotwords: &[String],
+    weight: u32,
+    vocabulary_id: &str,
+) {
+    let vocabulary = build_instant_vocabulary(hotwords, weight);
+    let vocabulary_id = vocabulary_id.trim();
+    if !vocabulary.is_empty() {
+        parameters["vocabulary"] = Value::Object(vocabulary);
+        if !vocabulary_id.is_empty() {
+            log::warn!("Qwen ASR: inline hotwords override vocabulary_id for {model}");
+        }
+    } else if !vocabulary_id.is_empty() {
+        if super::models::qwen_precompiled_vocabulary(model) {
+            parameters["vocabulary_id"] = json!(vocabulary_id);
+        } else {
+            log::warn!("Qwen ASR: skipping unsupported vocabulary_id for {model}");
+        }
+    }
+}
+
 pub(crate) fn build_instant_vocabulary(
     hotwords: &[String],
     configured_weight: u32,

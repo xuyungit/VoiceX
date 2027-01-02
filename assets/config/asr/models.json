@@ -277,6 +277,14 @@
     },
     {
       "provider": "qwen",
+      "id": "qwen-audio-4-asr-streaming",
+      "qwenAudio": "streaming4",
+      "modes": [
+        "realtime"
+      ]
+    },
+    {
+      "provider": "qwen",
       "id": "qwen-audio-3.1-asr-flash-streaming",
       "qwenAudio": "streaming",
       "modes": [
@@ -304,6 +312,14 @@
       "id": "qwen3-asr-flash-realtime",
       "modes": [
         "realtime"
+      ]
+    },
+    {
+      "provider": "qwen",
+      "id": "qwen-audio-4-asr",
+      "qwenAudio": "batch4",
+      "modes": [
+        "batch"
       ]
     },
     {

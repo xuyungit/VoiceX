@@ -312,7 +312,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | 火山引擎（豆包语音） | 云端实时（默认） / 实时双遍 / 录完识别 | 中文优化；支持热词、数字规整、标点 |
 | Google Cloud Speech-to-Text V2 | 云端实时 | 使用 `chirp_3`；多语种，支持短语增强 |
 | Fun-ASR Realtime | 云端实时 | 阿里云百炼；低延迟；部分模型可使用词典作为上下文 |
-| 通义千问（百炼 ASR） | 云端实时流式（默认） / 录完识别 | Qwen Audio 需要百炼业务空间 ID 或完整的业务空间端点，支持热词权重和实时上下文。录后整段精修默认关闭；录完识别和启用录后精修时单次最长 5 分钟 |
+| 通义千问（百炼 ASR） | 云端实时流式（默认） / 实时识别 + 录后精修 / 录完识别 | Qwen Audio 需要百炼业务空间 ID 或完整的业务空间端点，支持热词权重和实时上下文。录后整段精修默认关闭；录完识别和启用录后精修时单次最长 5 分钟 |
 | AssemblyAI | 云端实时 | Dictation 松键后返回整段终稿，最长 20 分钟。[实时预览](https://www.assemblyai.com/docs/dictation/live-preview)额外计费，默认关闭。也可选 STT 3.7 的两个实时模型 |
 | Google Gemini | 云端实时 / 录完识别（默认） | 两个专用实时转写模型单次最长 10 分钟。`gemini-3.8-live` 和 `gemini-4-live` 可能在录音结束后才出字，也可能产生语音输出费用。4 Live 实测可能漏掉句尾 |
 | Cohere | 录完识别 | 14 种语言可选，Transcribe 2 / Nano 支持自动检测 |
@@ -338,8 +338,8 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 
 | 引擎 | 识别模式 | 默认模型 | 其他可选模型 |
 |---|---|---|---|
-| 通义千问 | 实时 | `qwen-audio-3.1-asr-flash-message` | `qwen-audio-3.1-asr-flash-streaming`、`qwen-audio-3.0-asr-flash-streaming`、`qwen3-asr-flash-realtime` |
-| 通义千问 | 录完识别 | `qwen-audio-3.1-asr-flash` | `qwen3-asr-flash`、`qwen-audio-3.0-asr-flash` |
+| 通义千问 | 实时 | `qwen-audio-3.1-asr-flash-message` | `qwen-audio-4-asr-streaming`、`qwen-audio-3.1-asr-flash-streaming`、`qwen-audio-3.0-asr-flash-streaming`、`qwen3-asr-flash-realtime` |
+| 通义千问 | 录完识别 | `qwen-audio-3.1-asr-flash` | `qwen-audio-4-asr`、`qwen3-asr-flash`、`qwen-audio-3.0-asr-flash` |
 | Fun-ASR | 实时 | `fun-asr-realtime` | `fun-asr-realtime-2026-02-28`、`fun-asr-flash-8k-realtime`、`fun-asr-flash-8k-realtime-2026-01-28` |
 | AssemblyAI | 实时 | Dictation | STT 3.7 Realtime、STT 3.7 Realtime Agent |
 | Google Gemini | 实时 | `gemini-transcribe-live-1` | `gemini-3.5-transcribe-live`、`gemini-3.8-live`、`gemini-4-live`（实验候选） |

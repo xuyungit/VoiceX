@@ -3173,9 +3173,12 @@ async fn bailian_realtime_model_switch_crosses_adapters_on_one_account(cx: &mut 
     s.import_services();
     let account = s.services.bindings["asr:qwen"].clone();
     let model = s.qwen_asr_model.clone();
+    let saved_index = crate::asr::realtime_models()
+        .position(|id| id == model)
+        .unwrap();
     for (index, provider) in [
         (crate::asr::realtime_models().count(), "funasr"),
-        (1, "qwen"),
+        (saved_index, "qwen"),
     ] {
         let (handle, _, rx) = mount(cx, Page::Recognition, &s);
         cx.simulate_window_resize(handle.into(), size(px(940.), px(1450.)));

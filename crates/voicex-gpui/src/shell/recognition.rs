@@ -474,7 +474,7 @@ impl Form {
                 setting(
                     cx,
                     tr("实时识别模型"),
-                    tr("选择边说边识别的模型。Qwen-Audio 3.x 需要百炼业务空间。"),
+                    tr("选择边说边识别的模型。Qwen-Audio 需要百炼业务空间。"),
                     true,
                 )
                 .child(realtime),
@@ -512,10 +512,14 @@ impl Form {
         if fun {
             return body;
         }
-        if self.mode != Mode::Batch && asr::message(&self.options.model) {
+        if self.mode != Mode::Batch && asr::models::qwen_native_polish(&self.options.model) {
             body = body.child(toggle(
                 cx,
-                tr("Message 原生润色"),
+                if asr::message(&self.options.model) {
+                    tr("Message 原生润色")
+                } else {
+                    tr("实时原生润色")
+                },
                 tr("整理语气词、重复和改口。若只想使用原生润色，请选择实时识别并关闭 AI 纠错。"),
                 self.options.native_polish,
                 locked,
@@ -588,21 +592,23 @@ impl Form {
                 },
                 cx,
             );
+            body = body.child(
+                setting(
+                    cx,
+                    tr("即时热词权重"),
+                    tr("建议从 4 开始。50 为超级热词，召回更强，也更容易误插入，最多发送 50 个。"),
+                    true,
+                )
+                .child(weight),
+            );
+        }
+        if q.supports_vocabulary_id() {
             body = body
                 .child(
                     setting(
                         cx,
-                        tr("即时热词权重"),
-                        tr("建议从 4 开始。50 为超级热词，召回更强，也更容易误插入，最多发送 50 个。"),
-                        true,
-                    )
-                    .child(weight),
-                )
-                .child(
-                    setting(
-                        cx,
                         tr("预编译热词表 ID"),
-                        tr("可选，填写阿里云 Vocabulary API 创建的列表 ID。用户词典非空时优先使用即时热词。"),
+                        tr("仅用于 Qwen-Audio 3.x。可填写阿里云 Vocabulary API 创建的列表 ID。用户词典非空时优先使用即时热词。"),
                         true,
                     )
                     .child(field("qwen-vocabulary", &self.vocabulary)),
@@ -616,7 +622,7 @@ impl Form {
                 });
         }
         if q.audio_realtime() {
-            if !asr::message(&o.model) {
+            if !asr::models::qwen_native_polish(&o.model) {
                 body = body.child(toggle(
                     cx,
                     tr("语义断句"),
@@ -1093,6 +1099,39 @@ mod tests {
             }
             assert!(rx.is_empty());
         }
+    }
+
+    #[gpui_kit::test]
+    async fn qwen4_refinement_shows_both_models_and_inline_hotwords(cx: &mut TestAppContext) {
+        use super::super::settings_tests::{click, mount};
+        let settings = AppSettings {
+            asr_provider_type: "qwen".into(),
+            qwen_asr_api_key: "fixture-key".into(),
+            qwen_asr_workspace_id: "fixture-space".into(),
+            qwen_asr_model: "qwen-audio-4-asr-streaming".into(),
+            qwen_asr_batch_model: "qwen-audio-4-asr".into(),
+            qwen_asr_post_recording_refine: true,
+            ..Default::default()
+        };
+        let (handle, _, _rx) = mount(cx, Page::Recognition, &settings);
+        cx.simulate_window_resize(handle.into(), size(px(940.), px(1800.)));
+        click(cx, handle, "asr-advanced");
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("asr-realtime-model").label(),
+                Some(settings.qwen_asr_model.as_str())
+            );
+            assert_eq!(
+                w.find("asr-batch-model").label(),
+                Some(settings.qwen_asr_batch_model.as_str())
+            );
+            assert!(w.try_find("toggle-实时原生润色").is_some());
+            assert!(w.try_find("asr-weight").is_some());
+            assert!(w.try_find("qwen-vocabulary").is_none());
+            assert!(w.try_find("toggle-语义断句").is_none());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

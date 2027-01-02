@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::Receiver;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 
-use super::models::{QwenAudioProtocol, qwen_audio_protocol};
+use super::models::{QwenAudioProtocol, qwen_audio_protocol, qwen_native_polish};
 use super::protocol::{AsrError, AsrEvent, AsrPhase};
-use super::qwen_options::{build_instant_vocabulary, language_hints, qwen_endpoint, qwen_host};
+use super::qwen_options::{apply_vocabulary, language_hints, qwen_endpoint, qwen_host};
 use super::stream_audio::StreamAudio;
 
 /// Transport inputs are independent of the storage and desktop shell.
@@ -170,15 +170,8 @@ impl FunAsrRealtimeClient {
     }
 }
 
-fn qwen_is_message_model(model: &str) -> bool {
-    qwen_audio_protocol(model) == Some(QwenAudioProtocol::Message)
-}
-
 pub fn qwen_uses_inference_protocol(model: &str) -> bool {
-    matches!(
-        qwen_audio_protocol(model),
-        Some(QwenAudioProtocol::Message | QwenAudioProtocol::Streaming)
-    )
+    qwen_audio_protocol(model).is_some_and(|protocol| !protocol.is_batch())
 }
 
 async fn wait_for_task_started(
@@ -255,6 +248,10 @@ async fn read_events(
     let mut committed_text = String::new();
     let mut pending_partial = String::new();
     let mut qwen = protocol.map(|_| QwenTranscript::default());
+    let has_fixed_words = matches!(
+        protocol,
+        Some(QwenAudioProtocol::Streaming | QwenAudioProtocol::Streaming4)
+    );
     let mut result_events = 0u64;
 
     while let Some(message) = tokio::select! {
@@ -317,9 +314,7 @@ async fn read_events(
                                         )
                                         .in_phase(AsrPhase::Streaming)
                                     })?;
-                                let fixed = if !sentence_end
-                                    && protocol == Some(QwenAudioProtocol::Streaming)
-                                {
+                                let fixed = if !sentence_end && has_fixed_words {
                                     fixed_word_prefix(text, sentence.get("words"))
                                 } else {
                                     0
@@ -554,7 +549,7 @@ fn build_run_task_message(
     }
 
     if let Some(config) = qwen_config {
-        if qwen_is_message_model(model) {
+        if qwen_native_polish(model) {
             parameters["intermediate_result_enabled"] = json!(true);
             parameters["disfluency_removal_enabled"] = json!(config.qwen_native_polish);
         } else {
@@ -565,18 +560,13 @@ fn build_run_task_message(
             json!(config.qwen_max_sentence_silence_ms.clamp(200, 6000));
         parameters["heartbeat"] = json!(config.qwen_heartbeat);
 
-        let vocabulary = build_instant_vocabulary(&config.hotwords, config.qwen_hotword_weight);
-        if !vocabulary.is_empty() {
-            parameters["vocabulary"] = Value::Object(vocabulary);
-            if !config.qwen_vocabulary_id.trim().is_empty() {
-                log::warn!(
-                    "Qwen-Audio ASR: inline dictionary hotwords override vocabulary_id={} for this request",
-                    config.qwen_vocabulary_id.trim()
-                );
-            }
-        } else if !config.qwen_vocabulary_id.trim().is_empty() {
-            parameters["vocabulary_id"] = json!(config.qwen_vocabulary_id.trim());
-        }
+        apply_vocabulary(
+            &mut parameters,
+            model,
+            &config.hotwords,
+            config.qwen_hotword_weight,
+            &config.qwen_vocabulary_id,
+        );
     }
 
     let mut input = serde_json::Map::new();
@@ -611,14 +601,16 @@ fn build_run_task_message(
 /// 注意 fun-asr-realtime-2026-02-28 不支持，开了会被服务端静默忽略。
 fn model_supports_context(model: &str) -> bool {
     let trimmed = model.trim();
-    qwen_is_message_model(trimmed)
-        || matches!(
-            trimmed,
-            "fun-asr-realtime"
-                | "fun-asr-realtime-2025-11-07"
-                | "qwen-audio-3.0-asr-flash-streaming"
-                | "qwen-audio-3.1-asr-flash-streaming"
-        )
+    matches!(
+        qwen_audio_protocol(trimmed),
+        Some(QwenAudioProtocol::Message | QwenAudioProtocol::Streaming4)
+    ) || matches!(
+        trimmed,
+        "fun-asr-realtime"
+            | "fun-asr-realtime-2025-11-07"
+            | "qwen-audio-3.0-asr-flash-streaming"
+            | "qwen-audio-3.1-asr-flash-streaming"
+    )
 }
 
 /// 组装上下文增强的 input.context 载荷。
@@ -780,10 +772,11 @@ fn target_sample_rate(model: &str) -> u32 {
 mod tests {
     use super::InferenceConfig;
     use super::{
-        build_context_payload, build_instant_vocabulary, build_run_task_message, context_text_for,
-        context_text_len, inference_ws_url, language_hints, model_supports_context,
-        qwen_inference_ws_url, qwen_uses_inference_protocol, read_events, target_sample_rate,
+        build_context_payload, build_run_task_message, context_text_for, context_text_len,
+        inference_ws_url, language_hints, model_supports_context, qwen_inference_ws_url,
+        qwen_uses_inference_protocol, read_events, target_sample_rate,
     };
+    use crate::asr::qwen_options::build_instant_vocabulary;
 
     #[test]
     fn funasr_8k_model_maps_to_8k() {
@@ -905,6 +898,37 @@ mod tests {
         assert_eq!(parameters["semantic_punctuation_enabled"], true);
         assert_eq!(parameters["max_sentence_silence"], 900);
         assert_eq!(parameters["heartbeat"], true);
+    }
+
+    #[test]
+    fn qwen4_streaming_uses_inline_hotwords_and_native_polish() {
+        let model = "qwen-audio-4-asr-streaming";
+        assert!(qwen_uses_inference_protocol(model));
+        let config = InferenceConfig {
+            qwen_vocabulary_id: "old-list".into(),
+            qwen_native_polish: true,
+            qwen_semantic_punctuation_enabled: true,
+            hotwords: vec!["VoiceX".into()],
+            ..Default::default()
+        };
+        let context = build_context_payload(model, &config.hotwords, &[], false);
+        let request = build_run_task_message(
+            "task",
+            16000,
+            "opus",
+            model,
+            "zh",
+            context.as_ref(),
+            Some(&config),
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&request).unwrap();
+        assert!(value["payload"]["input"]["context"].is_array());
+        let params = &value["payload"]["parameters"];
+        assert_eq!(params["disfluency_removal_enabled"], true);
+        assert_eq!(params["intermediate_result_enabled"], true);
+        assert_eq!(params["vocabulary"]["VoiceX"], 4);
+        assert!(params.get("semantic_punctuation_enabled").is_none());
     }
 
     #[test]

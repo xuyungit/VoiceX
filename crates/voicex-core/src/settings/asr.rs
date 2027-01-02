@@ -136,25 +136,50 @@ fn catalog() -> &'static Catalog {
 pub enum QwenAudioProtocol {
     Message,
     Streaming,
+    Streaming4,
     Batch,
+    Batch4,
 }
 
-// Message accepts only the model ID and dash-delimited snapshots. Other
+impl QwenAudioProtocol {
+    pub fn is_batch(self) -> bool {
+        matches!(self, Self::Batch | Self::Batch4)
+    }
+}
+
+pub fn qwen_native_polish(model: &str) -> bool {
+    matches!(
+        qwen_audio_protocol(model),
+        Some(QwenAudioProtocol::Message | QwenAudioProtocol::Streaming4)
+    )
+}
+
+// The Qwen-Audio 4 presets use inline hotwords. Precompiled lists are
+// bound to a target model and cannot be carried over from 3.x.
+pub fn qwen_precompiled_vocabulary(model: &str) -> bool {
+    matches!(
+        qwen_audio_protocol(model),
+        Some(QwenAudioProtocol::Message | QwenAudioProtocol::Streaming | QwenAudioProtocol::Batch)
+    )
+}
+
+// Message and v4 accept the model ID and dash-delimited snapshots. Other
 // deployments historically use prefix matching, including custom suffixes.
 pub fn qwen_audio_protocol(id: &str) -> Option<QwenAudioProtocol> {
     let id = id.trim();
     catalog().models.iter().find_map(|model| {
         let protocol = model.qwen_audio?;
-        if !id.starts_with(&model.id) {
+        let matches = match protocol {
+            QwenAudioProtocol::Streaming | QwenAudioProtocol::Batch => id.starts_with(&model.id),
+            _ => model.matches_id(id),
+        };
+        if protocol.is_batch()
+            && ["streaming", "filetrans", "message"]
+                .iter()
+                .any(|kind| id.contains(kind))
+        {
             return None;
         }
-        let matches = match protocol {
-            QwenAudioProtocol::Message => model.matches_id(id),
-            QwenAudioProtocol::Streaming => true,
-            QwenAudioProtocol::Batch => !["streaming", "filetrans", "message"]
-                .iter()
-                .any(|kind| id.contains(kind)),
-        };
         matches.then_some(protocol)
     })
 }

@@ -312,7 +312,7 @@ Choose an engine and model under **Speech recognition**. Use the help icons to c
 | Volcengine (Doubao Speech) | Cloud realtime (default) / realtime two-pass / after recording | Optimized for Chinese. Supports hot words, number formatting, and punctuation |
 | Google Cloud Speech-to-Text V2 | Cloud realtime | Uses `chirp_3` with multilingual recognition and phrase boost |
 | Fun-ASR Realtime | Cloud realtime | Alibaba Cloud Model Studio; low latency; some models use the dictionary as context |
-| Qwen (Model Studio ASR) | Cloud realtime streaming (default) / after recording | Qwen Audio requires a Model Studio workspace ID or a full workspace endpoint. It supports hotword weights and realtime context. Post-recording refinement defaults to off. Batch and realtime with refinement are limited to 5 minutes per recording |
+| Qwen (Model Studio ASR) | Cloud realtime streaming (default) / realtime with refinement / after recording | Qwen Audio requires a Model Studio workspace ID or a full workspace endpoint. It supports hotword weights and realtime context. Post-recording refinement defaults to off. Batch and realtime with refinement are limited to 5 minutes per recording |
 | AssemblyAI | Cloud realtime | Dictation returns the full transcript on release, up to 20 minutes. [Live preview](https://www.assemblyai.com/docs/dictation/live-preview) is billed separately and off by default. Two STT 3.7 realtime models are also available |
 | Google Gemini | Cloud realtime / after recording (default) | Both dedicated realtime transcription models support recordings up to 10 minutes. `gemini-3.8-live` and `gemini-4-live` may return text only after recording and incur audio output charges. 4 Live missed words at the end in testing |
 | Cohere | After recording | 14 selectable languages, with auto-detection on Transcribe 2 / Nano |
@@ -338,8 +338,8 @@ The table lists the selectable presets in the [VoiceX model catalog](assets/conf
 
 | Engine | Recognition mode | Default model | Other presets |
 |---|---|---|---|
-| Qwen | Realtime | `qwen-audio-3.1-asr-flash-message` | `qwen-audio-3.1-asr-flash-streaming`, `qwen-audio-3.0-asr-flash-streaming`, `qwen3-asr-flash-realtime` |
-| Qwen | After recording | `qwen-audio-3.1-asr-flash` | `qwen3-asr-flash`, `qwen-audio-3.0-asr-flash` |
+| Qwen | Realtime | `qwen-audio-3.1-asr-flash-message` | `qwen-audio-4-asr-streaming`, `qwen-audio-3.1-asr-flash-streaming`, `qwen-audio-3.0-asr-flash-streaming`, `qwen3-asr-flash-realtime` |
+| Qwen | After recording | `qwen-audio-3.1-asr-flash` | `qwen-audio-4-asr`, `qwen3-asr-flash`, `qwen-audio-3.0-asr-flash` |
 | Fun-ASR | Realtime | `fun-asr-realtime` | `fun-asr-realtime-2026-02-28`, `fun-asr-flash-8k-realtime`, `fun-asr-flash-8k-realtime-2026-01-28` |
 | AssemblyAI | Realtime | Dictation | STT 3.7 Realtime, STT 3.7 Realtime Agent |
 | Google Gemini | Realtime | `gemini-transcribe-live-1` | `gemini-3.5-transcribe-live`, `gemini-3.8-live`, `gemini-4-live` (experimental for dictation) |

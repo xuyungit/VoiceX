@@ -2,7 +2,7 @@
 use super::{
     AsrError,
     models::{QwenAudioProtocol, qwen_audio_protocol},
-    qwen_options::{build_instant_vocabulary, language_hints, qwen_endpoint, qwen_host},
+    qwen_options::{apply_vocabulary, language_hints, qwen_endpoint, qwen_host},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -24,7 +24,7 @@ impl QwenBatchConfig {
     pub fn endpoint(&self) -> Result<String, AsrError> {
         qwen_batch_endpoint(
             &self.qwen_ws_url,
-            qwen_audio_flash_batch_model(&self.qwen_batch_model)
+            qwen_audio_batch_model(&self.qwen_batch_model)
                 .then_some(self.qwen_workspace_id.as_str()),
         )
     }
@@ -35,7 +35,7 @@ impl QwenBatchConfig {
         mime: &str,
         bytes: &[u8],
     ) -> Result<String, AsrError> {
-        let uses_qwen_audio_api = qwen_audio_flash_batch_model(&self.qwen_batch_model);
+        let uses_qwen_audio_api = qwen_audio_batch_model(&self.qwen_batch_model);
         let endpoint = self.endpoint()?;
         let encoded_audio = STANDARD.encode(bytes);
         let data_uri = format!("data:{};base64,{}", mime, encoded_audio);
@@ -49,7 +49,7 @@ impl QwenBatchConfig {
         let bias_text = crate::asr::qwen_client::build_corpus_text(&self.hotwords);
 
         let body = if uses_qwen_audio_api {
-            build_qwen_audio_flash_body(self, filename, data_uri, &bias_text)
+            build_qwen_audio_body(self, filename, data_uri, &bias_text)
         } else {
             build_legacy_qwen_body(self, data_uri, &bias_text)
         };
@@ -95,23 +95,9 @@ impl QwenBatchConfig {
 
         let payload: Value = serde_json::from_slice(&body)
             .map_err(|e| AsrError::ProtocolError(format!("Invalid response JSON: {}", e)))?;
-        let text = if uses_qwen_audio_api {
-            payload
-                .get("output")
-                .and_then(|output| output.get("text"))
-                .and_then(Value::as_str)
-        } else {
-            payload
-                .get("choices")
-                .and_then(Value::as_array)
-                .and_then(|choices| choices.first())
-                .and_then(|choice| choice.get("message"))
-                .and_then(|message| message.get("content"))
-                .and_then(Value::as_str)
-        }
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_string();
+        let text = batch_text(&payload, &self.qwen_batch_model)?
+            .trim()
+            .to_owned();
 
         if !bias_text.is_empty()
             && crate::asr::qwen_client::should_filter_corpus_echo(&text, &bias_text)
@@ -125,11 +111,25 @@ impl QwenBatchConfig {
     }
 }
 
+fn batch_text<'a>(payload: &'a Value, model: &str) -> Result<&'a str, AsrError> {
+    let path = match qwen_audio_protocol(model) {
+        Some(QwenAudioProtocol::Batch4) => "/text",
+        Some(QwenAudioProtocol::Batch) => "/output/text",
+        _ => "/choices/0/message/content",
+    };
+    payload
+        .pointer(path)
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            AsrError::ProtocolError(format!("Qwen batch response missing {path} for {model}"))
+        })
+}
+
 /// The short-audio Qwen-Audio models on the DashScope multimodal endpoint.
 /// Their streaming, file-transcription and message siblings share the prefix
 /// but not the endpoint.
-pub fn qwen_audio_flash_batch_model(model: &str) -> bool {
-    qwen_audio_protocol(model) == Some(QwenAudioProtocol::Batch)
+pub fn qwen_audio_batch_model(model: &str) -> bool {
+    qwen_audio_protocol(model).is_some_and(QwenAudioProtocol::is_batch)
 }
 
 fn build_legacy_qwen_body(config: &QwenBatchConfig, data_uri: String, bias_text: &str) -> Value {
@@ -160,7 +160,7 @@ fn build_legacy_qwen_body(config: &QwenBatchConfig, data_uri: String, bias_text:
     body
 }
 
-fn build_qwen_audio_flash_body(
+fn build_qwen_audio_body(
     config: &QwenBatchConfig,
     filename: &str,
     data_uri: String,
@@ -186,18 +186,13 @@ fn build_qwen_audio_flash_body(
     if !hints.is_empty() {
         parameters["language_hints"] = json!(hints);
     }
-    let vocabulary = build_instant_vocabulary(&config.hotwords, config.qwen_hotword_weight);
-    if !vocabulary.is_empty() {
-        parameters["vocabulary"] = Value::Object(vocabulary);
-        if !config.qwen_vocabulary_id.trim().is_empty() {
-            log::warn!(
-                "Qwen-Audio batch ASR: inline dictionary hotwords override vocabulary_id={} for this request",
-                config.qwen_vocabulary_id.trim()
-            );
-        }
-    } else if !config.qwen_vocabulary_id.trim().is_empty() {
-        parameters["vocabulary_id"] = json!(config.qwen_vocabulary_id.trim());
-    }
+    apply_vocabulary(
+        &mut parameters,
+        &config.qwen_batch_model,
+        &config.hotwords,
+        config.qwen_hotword_weight,
+        &config.qwen_vocabulary_id,
+    );
 
     json!({
         "model": config.qwen_batch_model,
@@ -254,7 +249,7 @@ fn audio_format_for_filename(filename: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::QwenBatchConfig;
-    use super::{build_qwen_audio_flash_body, qwen_audio_flash_batch_model, qwen_batch_endpoint};
+    use super::{build_qwen_audio_body, qwen_audio_batch_model, qwen_batch_endpoint};
 
     #[test]
     fn compatible_batch_uses_the_host_only() {
@@ -293,6 +288,21 @@ mod tests {
     }
 
     #[test]
+    fn qwen_batch_uses_the_response_shape_of_the_selected_model() {
+        let v4 = "qwen-audio-4-asr";
+        assert!(qwen_audio_batch_model(v4));
+        assert!(!qwen_audio_batch_model("qwen-audio-4-asr-streaming"));
+        let body = serde_json::json!({"text":"完整转写", "sentence":{"text":"最后一句"}});
+        assert_eq!(super::batch_text(&body, v4).unwrap(), "完整转写");
+        let old = serde_json::json!({"output":{"text":"旧版"}});
+        assert_eq!(
+            super::batch_text(&old, "qwen-audio-3.1-asr-flash").unwrap(),
+            "旧版"
+        );
+        assert!(super::batch_text(&old, v4).is_err());
+    }
+
+    #[test]
     fn qwen_audio_batch_body_includes_context_hotwords_and_languages() {
         let config = QwenBatchConfig {
             qwen_batch_model: "qwen-audio-3.0-asr-flash".to_string(),
@@ -301,7 +311,7 @@ mod tests {
             qwen_hotword_weight: 5,
             ..Default::default()
         };
-        let body = build_qwen_audio_flash_body(
+        let body = build_qwen_audio_body(
             &config,
             "recording.opus",
             "data:audio/ogg;base64,AAAA".to_string(),
@@ -321,15 +331,15 @@ mod tests {
             body["input"]["messages"][1]["content"][0]["type"],
             "input_audio"
         );
-        assert!(qwen_audio_flash_batch_model(&config.qwen_batch_model));
-        assert!(qwen_audio_flash_batch_model("qwen-audio-3.1-asr-flash"));
+        assert!(qwen_audio_batch_model(&config.qwen_batch_model));
+        assert!(qwen_audio_batch_model("qwen-audio-3.1-asr-flash"));
         for other in [
             "qwen-audio-3.1-asr-flash-streaming",
             "qwen-audio-3.1-asr-flash-filetrans",
             "qwen-audio-3.1-asr-flash-message",
             "qwen3-asr-flash",
         ] {
-            assert!(!qwen_audio_flash_batch_model(other), "{other}");
+            assert!(!qwen_audio_batch_model(other), "{other}");
         }
     }
 }
