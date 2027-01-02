@@ -5,7 +5,8 @@
 ## 开发与验证
 
 - 桌面端使用 Rust + GPUI。macOS 和 Windows 都在仓库根目录用 `cargo xtask`。命令由 [`.cargo/config.toml`](.cargo/config.toml) 定义，环境配置和排错见[开发指南](docs/development.md)。
-- `cargo xtask dev` 和 `cargo xtask release` 都使用正式数据，可能触发自动同步和过期清理。隔离试用选 `cargo xtask lab`，只编译不启动用 `cargo xtask dev --build-only`。
+- 日常开发直接修改源码，复用正在运行的 `cargo xtask dev` 自动编译和重启。先检查开发进程，已运行时不要重复启动或另行构建应用。界面和交互验证使用同一个开发版。
+- 仅在用户明确要求隔离试用时才构建或启动 VoiceX Lab（包括 `cargo xtask lab --build-only`）。`cargo xtask dev` 和 `cargo xtask release` 都使用正式数据，可能触发自动同步和过期清理。
 - 原生代码提交前运行 `cargo fmt --all -- --check`、`cargo xtask check` 和 `cargo xtask test`。Rust 单测放在所属 crate 的 `#[cfg(test)]` 模块。涉及本地 HTTP/WebSocket 服务、系统剪贴板或双设备同步时，按需另跑 `cargo xtask integration`。纯文档改动核对命令、链接和 `git diff --check`。
 - 本机测试打包用 `cargo xtask package`。日常提交不递增版本号，正式发布见[发布指南](RELEASE.md)。
 - 共享模型目录、提示词和识别规则在 `assets/config/`。修改后核对客户端和工具的读取路径。
