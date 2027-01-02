@@ -4,6 +4,11 @@ use std::{collections::HashMap, sync::OnceLock};
 // https://developers.deepgram.com/docs/models-languages-overview
 // https://developers.deepgram.com/docs/nova-3-language-prompting
 // https://docs.soniox.com/stt/concepts/supported-languages
+// https://help.aliyun.com/zh/model-studio/qwen-audio-asr-streaming-client-events
+// https://help.aliyun.com/zh/model-studio/qwen-asr-message-client-events
+// https://help.aliyun.com/zh/model-studio/qwen-audio-asr-http-api
+// https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-client-events
+// https://help.aliyun.com/zh/model-studio/qwen-asr-api-reference
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Languages {
@@ -11,14 +16,37 @@ pub struct Languages {
     nova2: Vec<String>,
     pub nova3_hints: Vec<String>,
     pub soniox: Vec<String>,
+    pub qwen_partial: Vec<String>,
+    #[serde(rename = "qwenOther")]
+    qwen_audio: Vec<String>,
+    #[serde(rename = "qwenBatchExtra")]
+    qwen_batch: Vec<String>,
+    pub qwen_legacy: Vec<String>,
 }
 
 pub static LANGUAGES: std::sync::LazyLock<Languages> = std::sync::LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../../assets/config/asr/languages.json"))
-        .expect("ASR language catalog")
+    let mut languages: Languages =
+        serde_json::from_str(include_str!("../../../../assets/config/asr/languages.json"))
+            .expect("ASR language catalog");
+    // The three lists are additive. Keep live-preview languages first in every picker.
+    languages
+        .qwen_audio
+        .splice(..0, languages.qwen_partial.iter().cloned());
+    languages
+        .qwen_batch
+        .splice(..0, languages.qwen_audio.iter().cloned());
+    languages
 });
 
 impl Languages {
+    pub fn qwen_audio(&self, model: &str) -> &[String] {
+        if provider_model("qwen", model).is_some_and(|m| m.qwen_extended_languages) {
+            &self.qwen_batch
+        } else {
+            &self.qwen_audio
+        }
+    }
+
     pub fn deepgram(&self, model: &str) -> &[String] {
         match model.trim() {
             "nova-3" => &self.nova3,
@@ -26,6 +54,52 @@ impl Languages {
             _ => &[],
         }
     }
+}
+
+// VoiceX already capped realtime hints at four. The HTTP API enforces the same limit.
+pub const QWEN_HINT_LIMIT: usize = 4;
+
+// Accept earlier free-text settings. Qwen-Audio and Qwen3 spell Filipino differently.
+pub fn qwen_language_codes(raw: &str) -> Vec<String> {
+    let mut codes = Vec::new();
+    for part in
+        raw.split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、' | ';' | '；'))
+    {
+        let mut code = part.to_ascii_lowercase();
+        match code.as_str() {
+            "" | "auto" => continue,
+            "fil" => code = "tl".into(),
+            _ => {}
+        }
+        if !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
+}
+
+pub fn qwen_audio_hints(model: &str, raw: &str) -> Vec<String> {
+    let supported = LANGUAGES.qwen_audio(model);
+    // Both passes must start with the same selection, even for old free-text lists.
+    qwen_language_codes(raw)
+        .into_iter()
+        .take(QWEN_HINT_LIMIT)
+        .filter(|code| supported.contains(code))
+        .collect()
+}
+
+// The older single-language API explicitly recommends detection for mixed speech.
+pub fn qwen_single_language(raw: &str) -> Option<&'static str> {
+    let codes = qwen_language_codes(raw);
+    let [code] = codes.as_slice() else {
+        return None;
+    };
+    let code = if code == "tl" { "fil" } else { code.as_str() };
+    LANGUAGES
+        .qwen_legacy
+        .iter()
+        .find(|s| *s == code)
+        .map(String::as_str)
 }
 
 pub fn deepgram_uses_hints(model: &str, language: &str) -> bool {
@@ -104,6 +178,10 @@ struct Model {
     gemini_transcription: Option<GeminiTranscription>,
     qwen_audio: Option<QwenAudioProtocol>,
     #[serde(default)]
+    supports_pickup_scene: bool,
+    #[serde(default)]
+    qwen_extended_languages: bool,
+    #[serde(default)]
     tencent_sentence_mode: bool,
 }
 
@@ -145,6 +223,18 @@ impl QwenAudioProtocol {
     pub fn is_batch(self) -> bool {
         matches!(self, Self::Batch | Self::Batch4)
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum QwenPickupScene {
+    #[default]
+    Near,
+    Far,
+}
+
+pub fn qwen_supports_pickup_scene(id: &str) -> bool {
+    provider_model("qwen", id).is_some_and(|model| model.supports_pickup_scene)
 }
 
 pub fn qwen_native_polish(model: &str) -> bool {
@@ -430,6 +520,22 @@ pub fn supports_batch(provider: &str, id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn qwen_hints_follow_each_pass_and_normalize_free_text() {
+        let rt = "qwen-audio-4-asr-streaming";
+        let batch = "qwen-audio-4-asr";
+        assert_eq!(LANGUAGES.qwen_audio(rt).len(), 30);
+        assert_eq!(LANGUAGES.qwen_audio(batch).len(), 59);
+        let raw = "auto, ZH，en zh、tr;fil, ja";
+        assert_eq!(qwen_audio_hints(rt, raw), ["zh", "en", "tl"]);
+        assert_eq!(qwen_audio_hints(batch, raw), ["zh", "en", "tr", "tl"]);
+        assert_eq!(qwen_audio_hints("qwen-audio-3.1-asr-flash", "tr"), ["tr"]);
+        assert!(qwen_audio_hints("qwen-audio-3.0-asr-flash", "tr").is_empty());
+        assert!(qwen_audio_hints(rt, "auto, bogus").is_empty());
+        assert_eq!(qwen_single_language("tl"), Some("fil"));
+        assert_eq!(qwen_single_language("zh, en"), None);
+    }
+
     #[test]
     fn known_model_settings_migrate_exact_ids_to_supported_same_provider_models_once() {
         let modes = [

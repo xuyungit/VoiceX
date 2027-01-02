@@ -365,11 +365,8 @@ fn build_session_update(
     hotwords: &[String],
 ) -> Value {
     let mut transcription = serde_json::Map::new();
-    if !language.trim().is_empty() {
-        transcription.insert(
-            "language".to_string(),
-            Value::String(language.trim().to_string()),
-        );
+    if let Some(code) = super::models::qwen_single_language(language) {
+        transcription.insert("language".to_string(), Value::String(code.into()));
     }
 
     // Qwen3-ASR supports context biasing via corpus.text (max 10,000 tokens).

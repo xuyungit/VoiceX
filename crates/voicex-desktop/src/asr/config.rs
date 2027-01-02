@@ -162,6 +162,8 @@ pub struct AsrConfig {
     pub qwen_hotword_weight: u32,
     pub qwen_semantic_punctuation_enabled: bool,
     pub qwen_native_polish: bool,
+    #[serde(default)]
+    pub qwen_pickup_scene: super::models::QwenPickupScene,
     pub qwen_max_sentence_silence_ms: u32,
     pub qwen_heartbeat: bool,
 
@@ -326,6 +328,7 @@ impl Default for AsrConfig {
             qwen_hotword_weight: 4,
             qwen_semantic_punctuation_enabled: false,
             qwen_native_polish: false,
+            qwen_pickup_scene: Default::default(),
             qwen_max_sentence_silence_ms: 1300,
             qwen_heartbeat: false,
             gemini_api_key: String::new(),
@@ -449,6 +452,7 @@ impl super::funasr_client::FunAsrRealtimeClient {
                 hotwords: config.hotwords,
                 enable_context: config.enable_context,
                 qwen_native_polish: config.qwen_native_polish,
+                qwen_pickup_scene: config.qwen_pickup_scene,
                 qwen_semantic_punctuation_enabled: config.qwen_semantic_punctuation_enabled,
                 qwen_max_sentence_silence_ms: config.qwen_max_sentence_silence_ms,
                 qwen_heartbeat: config.qwen_heartbeat,
@@ -547,6 +551,7 @@ impl From<&crate::asr::AppSettings> for AsrConfig {
             qwen_hotword_weight: settings.qwen_asr_hotword_weight,
             qwen_semantic_punctuation_enabled: settings.qwen_asr_semantic_punctuation_enabled,
             qwen_native_polish: settings.qwen_asr_native_polish,
+            qwen_pickup_scene: settings.qwen_asr_pickup_scene,
             qwen_max_sentence_silence_ms: settings.qwen_asr_max_sentence_silence_ms,
             qwen_heartbeat: settings.qwen_asr_heartbeat,
             gemini_api_key: settings.gemini_api_key.clone(),

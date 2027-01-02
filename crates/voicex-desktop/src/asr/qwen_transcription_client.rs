@@ -42,6 +42,7 @@ impl From<AsrConfig> for QwenBatchConfig {
             qwen_workspace_id: config.qwen_workspace_id,
             qwen_api_key: config.qwen_api_key,
             qwen_language: config.qwen_language,
+            qwen_pickup_scene: config.qwen_pickup_scene,
             qwen_vocabulary_id: config.qwen_vocabulary_id,
             qwen_hotword_weight: config.qwen_hotword_weight,
             hotwords: config.hotwords,

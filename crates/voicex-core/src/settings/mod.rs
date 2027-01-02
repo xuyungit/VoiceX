@@ -423,6 +423,7 @@ pub struct AppSettings {
     pub qwen_asr_hotword_weight: u32,
     pub qwen_asr_semantic_punctuation_enabled: bool,
     pub qwen_asr_native_polish: bool,
+    pub qwen_asr_pickup_scene: asr::QwenPickupScene,
     pub qwen_asr_max_sentence_silence_ms: u32,
     pub qwen_asr_heartbeat: bool,
 
@@ -900,6 +901,7 @@ impl Default for AppSettings {
             qwen_asr_hotword_weight: 4,
             qwen_asr_semantic_punctuation_enabled: false,
             qwen_asr_native_polish: false,
+            qwen_asr_pickup_scene: Default::default(),
             qwen_asr_max_sentence_silence_ms: 1300,
             qwen_asr_heartbeat: false,
             gemini_api_key: String::new(),

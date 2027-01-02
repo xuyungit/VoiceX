@@ -10,6 +10,7 @@ pub(super) mod local_models;
 mod providers;
 mod volcengine;
 use asr::BailianChoice;
+use asr::models::QwenPickupScene;
 use asr::providers::Engine;
 use gpui_kit::{
     Entity, Task,
@@ -97,8 +98,7 @@ pub(crate) struct Form {
     mode: Mode,
     batch_model: String,
     workspace: Entity<InputState>,
-
-    language: Entity<InputState>,
+    language: String,
 }
 
 fn advanced_toggle(expanded: bool, locked: bool, cx: &Context<Shell>) -> Div {
@@ -206,19 +206,9 @@ impl Form {
                     .placeholder(tr("百炼业务空间 ID"))
                     .default_value(p.workspace.clone())
             }),
-
-            language: cx.new(|cx| {
-                InputState::new(w, cx)
-                    .placeholder(tr("留空为自动检测，多个语种用逗号分隔"))
-                    .default_value(p.language.clone())
-            }),
+            language: p.language.clone(),
         };
-        for field in [
-            &form.language,
-            &form.workspace,
-            &form.silence,
-            &form.vocabulary,
-        ] {
+        for field in [&form.workspace, &form.silence, &form.vocabulary] {
             Self::watch(field, w, cx);
         }
         form
@@ -268,7 +258,7 @@ impl Form {
             mode: self.mode,
             batch_model: self.batch_model.clone(),
             workspace: self.workspace.read(cx).value().to_string(),
-            language: self.language.read(cx).value().to_string(),
+            language: self.language.clone(),
         }
     }
     fn invalidate(&mut self) {
@@ -287,13 +277,7 @@ impl Form {
                 return;
             };
             if form.service != Service::Qwen
-                || ![
-                    &form.workspace,
-                    &form.silence,
-                    &form.vocabulary,
-                    &form.language,
-                ]
-                .contains(&field)
+                || ![&form.workspace, &form.silence, &form.vocabulary].contains(&field)
             {
                 return;
             }
@@ -543,6 +527,33 @@ impl Form {
                 .child(input(state).id(id).disabled(locked))
         };
         let mut body = self.models(account, locked, cx);
+        if q.supports_pickup_scene() {
+            let scene = selection(
+                "qwen-pickup-scene",
+                locked,
+                [
+                    (tr("近场").into(), QwenPickupScene::Near),
+                    (tr("远场").into(), QwenPickupScene::Far),
+                ],
+                o.pickup_scene,
+                |s, scene, _, _| {
+                    if let Some(f) = &mut s.asr_form {
+                        f.invalidate();
+                        f.options.pickup_scene = scene;
+                    }
+                },
+                cx,
+            );
+            body = body.child(
+                setting(
+                    cx,
+                    tr("拾音场景"),
+                    tr("领夹麦克风、耳麦选近场，会议室等远距离拾音选远场。"),
+                    true,
+                )
+                .child(scene),
+            );
+        }
         if let Err(error) = q.validate_endpoints() {
             body = body.child(hint(cx, error).text_color(cx.theme().warning).pb_1());
         }
@@ -550,15 +561,7 @@ impl Form {
         if !self.advanced {
             return group(tr("千问语音识别配置"), body);
         }
-        body = body.child(
-            setting(
-                cx,
-                tr("语言提示"),
-                tr("留空自动检测。可填写语言代码，例如 zh、en，多种语言用英文逗号分隔。"),
-                true,
-            )
-            .child(field("qwen-language", &self.language)),
-        );
+        body = body.child(languages::qwen(&q, locked, cx));
         if q.audio_realtime() {
             body = body.child(toggle(
                 cx,
@@ -1104,7 +1107,7 @@ mod tests {
     #[gpui_kit::test]
     async fn qwen4_refinement_shows_both_models_and_inline_hotwords(cx: &mut TestAppContext) {
         use super::super::settings_tests::{click, mount};
-        let settings = AppSettings {
+        let mut settings = AppSettings {
             asr_provider_type: "qwen".into(),
             qwen_asr_api_key: "fixture-key".into(),
             qwen_asr_workspace_id: "fixture-space".into(),
@@ -1113,8 +1116,22 @@ mod tests {
             qwen_asr_post_recording_refine: true,
             ..Default::default()
         };
-        let (handle, _, _rx) = mount(cx, Page::Recognition, &settings);
+        let (handle, _, rx) = mount(cx, Page::Recognition, &settings);
         cx.simulate_window_resize(handle.into(), size(px(940.), px(1800.)));
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("qwen-pickup-scene").label(), Some(tr("近场")));
+            w.click("qwen-pickup-scene", cx);
+            w.render_frame(cx);
+            w.within("popup-menu").click(1usize, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let Event::Inputs(Action::SaveForm(edit, _, _)) = rx.try_recv().unwrap() else {
+            panic!("expected the pickup scene to be saved");
+        };
+        edit.apply(&mut settings).unwrap();
+        assert_eq!(settings.qwen_asr_pickup_scene, QwenPickupScene::Far);
         click(cx, handle, "asr-advanced");
         cx.update_window(handle.into(), |_, w, cx| {
             w.render_frame(cx);
@@ -1220,6 +1237,16 @@ mod tests {
                 w.render_frame(cx);
                 w.within("popup-menu").click(index, cx);
                 w.render_frame(cx);
+                assert_eq!(
+                    w.try_find("qwen-pickup-scene").is_some(),
+                    mode != Mode::Batch
+                );
+                let hints = if mode == Mode::Batch {
+                    tr("自动检测").to_owned()
+                } else {
+                    tr_format!("中文、英语", "Chinese, English")
+                };
+                assert_eq!(w.find("qwen-language").label(), Some(hints.as_str()));
                 if mode != Mode::Batch {
                     assert_eq!(
                         w.find("asr-realtime-model").label(),

@@ -207,6 +207,7 @@ pub struct Options {
     pub model: String,
     pub endpoint: String,
     pub native_polish: bool,
+    pub pickup_scene: models::QwenPickupScene,
     pub context: bool,
     pub dictionary: bool,
     pub weight: u32,
@@ -228,6 +229,7 @@ impl From<&AppSettings> for Options {
             model: s.qwen_asr_model.clone(),
             endpoint: s.qwen_asr_ws_url.clone(),
             native_polish: s.qwen_asr_native_polish,
+            pickup_scene: s.qwen_asr_pickup_scene,
             context: s.enable_asr_context,
             dictionary: dictionary_enabled(s, "qwen"),
             weight: s.qwen_asr_hotword_weight,
@@ -610,6 +612,10 @@ impl Qwen {
     pub fn audio_batch(&self) -> bool {
         self.mode != Mode::Realtime && needs_workspace(&self.batch_model)
     }
+    pub fn supports_pickup_scene(&self) -> bool {
+        (self.audio_realtime() && models::qwen_supports_pickup_scene(&self.options.model))
+            || (self.audio_batch() && models::qwen_supports_pickup_scene(&self.batch_model))
+    }
     pub fn supports_vocabulary_id(&self) -> bool {
         (self.audio_realtime() && models::qwen_precompiled_vocabulary(&self.options.model))
             || (self.audio_batch() && models::qwen_precompiled_vocabulary(&self.batch_model))
@@ -766,6 +772,7 @@ pub fn select(s: &mut AppSettings, change: Option<Qwen>) -> Result<(), String> {
     let o = change.options;
     s.qwen_asr_model = o.model;
     s.qwen_asr_native_polish = o.native_polish;
+    s.qwen_asr_pickup_scene = o.pickup_scene;
     s.enable_asr_context = o.context;
     s.asr_dictionary_enabled.insert("qwen".into(), o.dictionary);
     s.qwen_asr_vocabulary_id = o.vocabulary.trim().into();
@@ -1137,6 +1144,7 @@ mod tests {
             options: Options {
                 model: rt.into(),
                 vocabulary: "previous-list".into(),
+                pickup_scene: models::QwenPickupScene::Far,
                 ..Default::default()
             },
             batch_model: batch.into(),
@@ -1144,11 +1152,25 @@ mod tests {
         };
         for mode in [Mode::Realtime, Mode::Batch, Mode::Refine] {
             q.mode = mode;
+            assert!(q.supports_pickup_scene());
             assert!(!q.supports_vocabulary_id());
             select(&mut s, Some(q.clone())).unwrap();
-            assert_eq!(Preferences::from(&s).route, Route::Qwen(mode));
+            let prefs = Preferences::from(&s);
+            assert_eq!(prefs.route, Route::Qwen(mode));
+            assert_eq!(prefs.options.pickup_scene, models::QwenPickupScene::Far);
             assert_eq!(s.qwen_asr_vocabulary_id, "previous-list");
         }
+        let Realtime::Inference(client, _) = Realtime::new(&s, None) else {
+            panic!("expected Qwen streaming");
+        };
+        assert_eq!(
+            client.config().qwen_pickup_scene,
+            models::QwenPickupScene::Far
+        );
+        assert_eq!(
+            batch::config(&s).qwen_pickup_scene,
+            models::QwenPickupScene::Far
+        );
         q.batch_model = rt.into();
         assert!(q.validate_endpoints().is_err());
         q.batch_model = "qwen-audio-3.1-asr-flash".into();

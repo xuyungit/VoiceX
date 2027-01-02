@@ -1,8 +1,8 @@
 //! One Qwen short-audio request for files and in-memory captures.
 use super::{
     AsrError,
-    models::{QwenAudioProtocol, qwen_audio_protocol},
-    qwen_options::{apply_vocabulary, language_hints, qwen_endpoint, qwen_host},
+    models::{QwenAudioProtocol, QwenPickupScene, qwen_audio_protocol, qwen_supports_pickup_scene},
+    qwen_options::{apply_vocabulary, qwen_endpoint, qwen_host},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -15,6 +15,7 @@ pub struct QwenBatchConfig {
     pub qwen_workspace_id: String,
     pub qwen_api_key: String,
     pub qwen_language: String,
+    pub qwen_pickup_scene: QwenPickupScene,
     pub qwen_vocabulary_id: String,
     pub qwen_hotword_weight: u32,
     pub hotwords: Vec<String>,
@@ -154,8 +155,8 @@ fn build_legacy_qwen_body(config: &QwenBatchConfig, data_uri: String, bias_text:
         "stream": false,
         "asr_options": { "enable_itn": false }
     });
-    if !config.qwen_language.trim().is_empty() {
-        body["asr_options"]["language"] = json!(config.qwen_language.trim());
+    if let Some(language) = super::models::qwen_single_language(&config.qwen_language) {
+        body["asr_options"]["language"] = json!(language);
     }
     body
 }
@@ -182,7 +183,13 @@ fn build_qwen_audio_body(
     let mut parameters = json!({
         "format": audio_format_for_filename(filename)
     });
-    let hints = language_hints(&config.qwen_language, true);
+    if qwen_supports_pickup_scene(&config.qwen_batch_model) {
+        parameters["acoustic_scene"] = json!(match config.qwen_pickup_scene {
+            QwenPickupScene::Near => "near_field",
+            QwenPickupScene::Far => "far_field",
+        });
+    }
+    let hints = super::models::qwen_audio_hints(&config.qwen_batch_model, &config.qwen_language);
     if !hints.is_empty() {
         parameters["language_hints"] = json!(hints);
     }
@@ -300,6 +307,22 @@ mod tests {
             "旧版"
         );
         assert!(super::batch_text(&old, v4).is_err());
+    }
+
+    #[test]
+    fn only_qwen4_batch_sends_the_selected_acoustic_scene() {
+        let mut config = QwenBatchConfig {
+            qwen_batch_model: "qwen-audio-4-asr".into(),
+            ..Default::default()
+        };
+        let params = |c: &QwenBatchConfig| {
+            build_qwen_audio_body(c, "probe.ogg", String::new(), "")["parameters"].clone()
+        };
+        assert_eq!(params(&config)["acoustic_scene"], "near_field");
+        config.qwen_pickup_scene = super::QwenPickupScene::Far;
+        assert_eq!(params(&config)["acoustic_scene"], "far_field");
+        config.qwen_batch_model = "qwen-audio-3.1-asr-flash".into();
+        assert!(params(&config).get("acoustic_scene").is_none());
     }
 
     #[test]

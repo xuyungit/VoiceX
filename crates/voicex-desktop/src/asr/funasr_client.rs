@@ -8,9 +8,12 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::Receiver;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 
-use super::models::{QwenAudioProtocol, qwen_audio_protocol, qwen_native_polish};
+use super::models::{
+    QwenAudioProtocol, QwenPickupScene, qwen_audio_protocol, qwen_native_polish,
+    qwen_supports_pickup_scene,
+};
 use super::protocol::{AsrError, AsrEvent, AsrPhase};
-use super::qwen_options::{apply_vocabulary, language_hints, qwen_endpoint, qwen_host};
+use super::qwen_options::{apply_vocabulary, funasr_language_hint, qwen_endpoint, qwen_host};
 use super::stream_audio::StreamAudio;
 
 /// Transport inputs are independent of the storage and desktop shell.
@@ -22,6 +25,7 @@ pub struct InferenceConfig {
     pub hotwords: Vec<String>,
     pub enable_context: bool,
     pub qwen_native_polish: bool,
+    pub qwen_pickup_scene: QwenPickupScene,
     pub qwen_semantic_punctuation_enabled: bool,
     pub qwen_max_sentence_silence_ms: u32,
     pub qwen_heartbeat: bool,
@@ -543,12 +547,22 @@ fn build_run_task_message(
         "sample_rate": sample_rate
     });
 
-    let language_hints = language_hints(language, qwen_config.is_some());
+    let language_hints = if qwen_config.is_some() {
+        super::models::qwen_audio_hints(model, language)
+    } else {
+        funasr_language_hint(language)
+    };
     if !language_hints.is_empty() {
         parameters["language_hints"] = json!(language_hints);
     }
 
     if let Some(config) = qwen_config {
+        if qwen_supports_pickup_scene(model) {
+            parameters["vad_model"] = json!(match config.qwen_pickup_scene {
+                QwenPickupScene::Near => "near_meeting_16k",
+                QwenPickupScene::Far => "far_field_meeting_16k",
+            });
+        }
         if qwen_native_polish(model) {
             parameters["intermediate_result_enabled"] = json!(true);
             parameters["disfluency_removal_enabled"] = json!(config.qwen_native_polish);
@@ -773,7 +787,7 @@ mod tests {
     use super::InferenceConfig;
     use super::{
         build_context_payload, build_run_task_message, context_text_for, context_text_len,
-        inference_ws_url, language_hints, model_supports_context, qwen_inference_ws_url,
+        funasr_language_hint, inference_ws_url, model_supports_context, qwen_inference_ws_url,
         qwen_uses_inference_protocol, read_events, target_sample_rate,
     };
     use crate::asr::qwen_options::build_instant_vocabulary;
@@ -786,8 +800,8 @@ mod tests {
 
     #[test]
     fn funasr_language_hint_uses_first_non_empty_value() {
-        assert_eq!(language_hints("zh, en", false), vec!["zh"]);
-        assert!(language_hints("  ", false).is_empty());
+        assert_eq!(funasr_language_hint("zh, en"), vec!["zh"]);
+        assert!(funasr_language_hint("  ").is_empty());
     }
 
     #[test]
@@ -896,6 +910,7 @@ mod tests {
         assert_eq!(parameters["vocabulary"]["VoiceX"], 50);
         assert_eq!(parameters["vocabulary"]["连续刚构桥"], 50);
         assert_eq!(parameters["semantic_punctuation_enabled"], true);
+        assert!(parameters.get("vad_model").is_none());
         assert_eq!(parameters["max_sentence_silence"], 900);
         assert_eq!(parameters["heartbeat"], true);
     }
@@ -927,6 +942,7 @@ mod tests {
         let params = &value["payload"]["parameters"];
         assert_eq!(params["disfluency_removal_enabled"], true);
         assert_eq!(params["intermediate_result_enabled"], true);
+        assert_eq!(params["vad_model"], "near_meeting_16k");
         assert_eq!(params["vocabulary"]["VoiceX"], 4);
         assert!(params.get("semantic_punctuation_enabled").is_none());
     }
@@ -937,6 +953,7 @@ mod tests {
         let config = InferenceConfig {
             qwen_semantic_punctuation_enabled: true,
             qwen_native_polish: true,
+            qwen_pickup_scene: super::QwenPickupScene::Far,
             ..InferenceConfig::default()
         };
         assert!(qwen_uses_inference_protocol(model));
@@ -957,6 +974,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&request).unwrap();
         let params = &value["payload"]["parameters"];
         assert_eq!(params["format"], "opus");
+        assert_eq!(params["vad_model"], "far_field_meeting_16k");
         assert_eq!(params["intermediate_result_enabled"], true);
         assert_eq!(params["disfluency_removal_enabled"], true);
         assert_eq!(params["language_hints"], serde_json::json!(["zh"]));
@@ -1068,7 +1086,6 @@ mod tests {
             inference_ws_url("wss://dashscope.aliyuncs.com/api-ws/v1/realtime").unwrap(),
             "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
         );
-        assert_eq!(language_hints("zh, en, ja, ko, fr", true).len(), 4);
 
         let vocabulary = build_instant_vocabulary(
             &[

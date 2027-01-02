@@ -48,12 +48,11 @@ pub(super) fn qwen_host(url: &reqwest::Url, workspace: Option<&str>) -> Result<S
     Ok(format!("{}.{}", workspace_id, region_host))
 }
 
-pub(crate) fn language_hints(raw: &str, supports_multiple: bool) -> Vec<String> {
-    let limit = if supports_multiple { 4 } else { 1 };
+pub(crate) fn funasr_language_hint(raw: &str) -> Vec<String> {
     raw.split([',', ' ', '\n', '\t'])
         .map(str::trim)
         .filter(|part| !part.is_empty() && *part != "auto")
-        .take(limit)
+        .take(1)
         .map(str::to_string)
         .collect()
 }

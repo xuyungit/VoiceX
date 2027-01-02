@@ -278,6 +278,7 @@
     {
       "provider": "qwen",
       "id": "qwen-audio-4-asr-streaming",
+      "supportsPickupScene": true,
       "qwenAudio": "streaming4",
       "modes": [
         "realtime"
@@ -286,6 +287,7 @@
     {
       "provider": "qwen",
       "id": "qwen-audio-3.1-asr-flash-streaming",
+      "supportsPickupScene": true,
       "qwenAudio": "streaming",
       "modes": [
         "realtime"
@@ -294,6 +296,7 @@
     {
       "provider": "qwen",
       "id": "qwen-audio-3.1-asr-flash-message",
+      "supportsPickupScene": true,
       "qwenAudio": "message",
       "modes": [
         "realtime"
@@ -317,6 +320,8 @@
     {
       "provider": "qwen",
       "id": "qwen-audio-4-asr",
+      "qwenExtendedLanguages": true,
+      "supportsPickupScene": true,
       "qwenAudio": "batch4",
       "modes": [
         "batch"
@@ -325,6 +330,7 @@
     {
       "provider": "qwen",
       "id": "qwen-audio-3.1-asr-flash",
+      "qwenExtendedLanguages": true,
       "qwenAudio": "batch",
       "modes": [
         "batch"

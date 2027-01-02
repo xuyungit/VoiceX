@@ -97,17 +97,17 @@ pub(in crate::shell) fn multi(
     width: f32,
     disabled: bool,
     summary: String,
-    options: impl IntoIterator<Item = (String, bool)>,
+    options: impl IntoIterator<Item = (String, bool, bool)>,
     toggle: impl Fn(usize, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
     let (rows, checked): (Vec<_>, Vec<_>) = options
         .into_iter()
-        .map(|(title, checked)| {
+        .map(|(title, checked, enabled)| {
             (
                 Row {
                     title,
-                    enabled: true,
+                    enabled,
                     icon: None,
                 },
                 checked,
