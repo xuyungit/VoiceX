@@ -247,8 +247,9 @@ impl CloudProvider for AzureBackend {
         read: Arc<CloudRead>,
     ) -> Result<(), TtsError> {
         let config = self.config()?;
-        let sample_rate = negotiate_sample_rate_among(&SAMPLE_RATES)
-            .map_err(|err| TtsError::Backend(format!("{} ({})", err, err.code())))?;
+        let Some(sample_rate) = negotiate_sample_rate_among(&SAMPLE_RATES, &token)? else {
+            return Ok(());
+        };
 
         let voice = voice_for(&request);
         let speed = speed_from_normalized(request.rate);
@@ -745,20 +746,23 @@ mod tests {
             std::env::var("AZURE_TTS_REGION").unwrap_or_else(|_| DEFAULT_REGION.to_string());
         let config = AzureConfig { api_key, region };
 
-        let rate =
-            negotiate_sample_rate_among(&SAMPLE_RATES).expect("no usable output sample rate");
+        let slot = SessionSlot::default();
+        let token = slot.claim();
+        let rate = negotiate_sample_rate_among(&SAMPLE_RATES, &token)
+            .expect("no usable output sample rate")
+            .unwrap();
         let voice = default_voice();
         eprintln!("\n=== azure @ {rate} Hz, voice {voice} ===");
 
         let text = "Azure Speech 语音合成，端到端链路验证：chunked streaming、MP3 解码与本地播放。";
-        let slot = SessionSlot::default();
-        let token = slot.claim();
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         let source = ChunkSource::new(rx, token.clone());
 
         let decode_token = token.clone();
         let decoder = thread::spawn(move || {
-            let playback = Playback::open(rate, 1.0, 0).expect("failed to open the output device");
+            let playback = Playback::open(rate, 1.0, 0, &decode_token)
+                .expect("failed to open the output device")
+                .unwrap();
             let handle = playback.handle();
             let mut levels: Vec<f32> = Vec::new();
             let samples = decode_mp3_stream(source, rate, |chunk| {

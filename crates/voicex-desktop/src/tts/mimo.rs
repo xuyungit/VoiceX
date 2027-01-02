@@ -660,8 +660,9 @@ mod tests {
 
         let decode_token = token.clone();
         let player = thread::spawn(move || {
-            let playback =
-                Playback::open(PCM_RATE, 1.0, 0).expect("failed to open the output device");
+            let playback = Playback::open(PCM_RATE, 1.0, 0, &decode_token)
+                .expect("failed to open the output device")
+                .unwrap();
             let handle = playback.handle();
             // Sampled while audio is playing, because this drives the HUD
             // waveform and a level that only appears after the last sample

@@ -479,8 +479,9 @@ impl CloudProvider for AliyunBackend {
         let config = self.config()?;
         let spec = spec_for(&config.model);
         let voice = voice_for(spec, &request).map_err(TtsError::Backend)?;
-        let sample_rate = negotiate_sample_rate_among(spec.sample_rates)
-            .map_err(|err| TtsError::Backend(format!("{} ({})", err, err.code())))?;
+        let Some(sample_rate) = negotiate_sample_rate_among(spec.sample_rates, &token)? else {
+            return Ok(());
+        };
         // Pitch is deliberately not sent. `pitch_rate` does apply, but halving
         // it stretched the audio to 4.2x rather than the 2x a resampling pitch
         // shift would give, so what it actually changes is unclear and the
@@ -1717,20 +1718,22 @@ mod tests {
                 );
                 continue;
             };
-            let rate = negotiate_sample_rate_among(spec.sample_rates)
-                .expect("no usable output sample rate");
+            let slot = SessionSlot::default();
+            let token = slot.claim();
+            let rate = negotiate_sample_rate_among(spec.sample_rates, &token)
+                .expect("no usable output sample rate")
+                .unwrap();
             eprintln!("\n=== {} @ {rate} Hz, voice {voice} ===", spec.id);
 
             let text = "阿里云百炼语音合成，端到端链路验证：流式接收、MP3 解码与本地播放。";
-            let slot = SessionSlot::default();
-            let token = slot.claim();
             let (tx, rx) = mpsc::channel::<Vec<u8>>();
             let source = ChunkSource::new(rx, token.clone());
 
             let decode_token = token.clone();
             let decoder = thread::spawn(move || {
-                let playback =
-                    Playback::open(rate, 1.0, 0).expect("failed to open the output device");
+                let playback = Playback::open(rate, 1.0, 0, &decode_token)
+                    .expect("failed to open the output device")
+                    .unwrap();
                 let handle = playback.handle();
                 // Sampled while audio is playing, because this drives the HUD
                 // waveform and a level that only appears after the last sample

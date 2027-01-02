@@ -191,8 +191,9 @@ impl CloudProvider for VolcengineBackend {
         read: Arc<CloudRead>,
     ) -> Result<(), TtsError> {
         let config = self.config()?;
-        let sample_rate = negotiate_sample_rate()
-            .map_err(|err| TtsError::Backend(format!("{} ({})", err, err.code())))?;
+        let Some(sample_rate) = negotiate_sample_rate(&token)? else {
+            return Ok(());
+        };
 
         let speaker = speaker_for(&request, config.model);
         let speech_rate = speech_rate_from_normalized(request.rate);
@@ -821,18 +822,22 @@ mod tests {
             api_key,
             ..VolcengineConfig::from_settings(&Default::default())
         };
-        let rate = negotiate_sample_rate().expect("no usable output sample rate");
+        let slot = SessionSlot::default();
+        let token = slot.claim();
+        let rate = negotiate_sample_rate(&token)
+            .expect("no usable output sample rate")
+            .unwrap();
         eprintln!("negotiated sample rate: {rate} Hz");
 
         let text = "火山引擎语音合成，端到端链路验证：网络流式接收、MP3 解码与本地播放。";
-        let slot = SessionSlot::default();
-        let token = slot.claim();
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         let source = ChunkSource::new(rx, token.clone());
 
         let decode_token = token.clone();
         let decoder = thread::spawn(move || {
-            let playback = Playback::open(rate, 1.0, 0).expect("failed to open the output device");
+            let playback = Playback::open(rate, 1.0, 0, &decode_token)
+                .expect("failed to open the output device")
+                .unwrap();
             let handle = playback.handle();
             // Sampled while audio is actually playing, because this is what
             // drives the HUD waveform and a level that only appears after the

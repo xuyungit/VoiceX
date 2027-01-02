@@ -38,6 +38,7 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(5);
 const DRAIN_TAIL: Duration = Duration::from_millis(180);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+const START_RETRIES: u8 = 3;
 const REOPEN_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Weight of the newest measurement; the rest carries over from the last one.
@@ -92,12 +93,7 @@ impl PlaybackError {
     fn can_reopen(&self) -> bool {
         match self {
             Self::NoDevice => true,
-            Self::Device(err) => matches!(
-                err.kind(),
-                ErrorKind::DeviceBusy
-                    | ErrorKind::DeviceNotAvailable
-                    | ErrorKind::StreamInvalidated
-            ),
+            Self::Device(err) => err.kind() == ErrorKind::DeviceBusy || route_lost(err),
             _ => false,
         }
     }
@@ -113,17 +109,85 @@ impl PlaybackError {
     }
 }
 
-pub fn negotiate_sample_rate() -> Result<u32, PlaybackError> {
-    negotiate_sample_rate_among(&NEGOTIABLE_RATES)
+impl From<PlaybackError> for super::TtsError {
+    fn from(err: PlaybackError) -> Self {
+        Self::Backend(format!("{err} ({})", err.code()))
+    }
+}
+
+fn route_lost(err: &cpal::Error) -> bool {
+    match err.kind() {
+        ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => true,
+        // CPAL 0.18 flattens CoreAudio's '!dev' (bad device) and '!obj'
+        // (bad object) into BackendError with only the OSStatus in the message.
+        #[cfg(target_os = "macos")]
+        ErrorKind::BackendError => matches!(
+            err.message().and_then(|msg| msg.rsplit_once("OSStatus: ")),
+            Some((_, "560227702" | "560947818"))
+        ),
+        _ => false,
+    }
+}
+
+fn default_output() -> Result<(cpal::Device, cpal::SupportedStreamConfig), PlaybackError> {
+    let device = cpal::default_host()
+        .default_output_device()
+        .ok_or(PlaybackError::NoDevice)?;
+    let config = device.default_output_config()?;
+    Ok((device, config))
+}
+
+// The route may disappear during either the provider's rate query or stream
+// startup. Retry only that operation, always with a fresh default device.
+// A cancelled session returns None without publishing a device failure.
+fn start_output<T>(
+    token: &CancelToken,
+    stage: &str,
+    mut attempt: impl FnMut() -> Result<T, PlaybackError>,
+    mut wait: impl FnMut(Duration),
+) -> Result<Option<T>, PlaybackError> {
+    let mut retries = 0;
+    while !token.is_cancelled() {
+        let result = attempt();
+        // CoreAudio can block inside play() while a device disappears.
+        if token.is_cancelled() {
+            return Ok(None);
+        }
+        match result {
+            Err(err) if retries < START_RETRIES && err.can_reopen() => {
+                retries += 1;
+                log_event(
+                    "output_retry",
+                    &[
+                        ("stage", stage.into()),
+                        ("retry", retries.to_string()),
+                        ("detail", err.to_string()),
+                    ],
+                );
+                wait(REOPEN_INTERVAL);
+            }
+            result => return result.map(Some),
+        }
+    }
+    Ok(None)
+}
+
+pub fn negotiate_sample_rate(token: &CancelToken) -> Result<Option<u32>, PlaybackError> {
+    negotiate_sample_rate_among(&NEGOTIABLE_RATES, token)
 }
 
 /// Choose a source rate the provider or decoder can produce. A device may
 /// advertise other rates that cannot be selected while its mic is in use.
-pub fn negotiate_sample_rate_among(candidates: &[u32]) -> Result<u32, PlaybackError> {
-    let device = cpal::default_host()
-        .default_output_device()
-        .ok_or(PlaybackError::NoDevice)?;
-    source_rate(candidates, device.default_output_config()?.sample_rate())
+pub fn negotiate_sample_rate_among(
+    candidates: &[u32],
+    token: &CancelToken,
+) -> Result<Option<u32>, PlaybackError> {
+    start_output(
+        token,
+        "rate",
+        || source_rate(candidates, default_output()?.1.sample_rate()),
+        thread::sleep,
+    )
 }
 
 fn source_rate(candidates: &[u32], current: u32) -> Result<u32, PlaybackError> {
@@ -312,10 +376,7 @@ fn open_output(
     buffer: &Arc<OutputBuffer>,
     sample_rate: u32,
 ) -> Result<(Stream, mpsc::Receiver<cpal::Error>), PlaybackError> {
-    let device = cpal::default_host()
-        .default_output_device()
-        .ok_or(PlaybackError::NoDevice)?;
-    let default = device.default_output_config()?;
+    let (device, default) = default_output()?;
 
     let config = default.config();
     log_event(
@@ -409,9 +470,8 @@ fn follow_output<S>(
                 .into());
             }
         };
-        match err.kind() {
-            ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {}
-            _ => return Err(err.into()),
+        if !route_lost(&err) {
+            return Err(err.into());
         }
         drop(current);
         // Repeated invalidations without playback progress share a deadline.
@@ -455,7 +515,13 @@ impl Playback {
     /// waiting — both at the start and again after any underrun — so a supply
     /// that barely keeps up produces a rare clean pause instead of a crackle
     /// per network chunk. Zero keeps the start-immediately behaviour.
-    pub fn open(sample_rate: u32, gain: f32, prebuffer: u64) -> Result<Self, PlaybackError> {
+    /// Returns None if the session was cancelled before the output was ready.
+    pub fn open(
+        sample_rate: u32,
+        gain: f32,
+        prebuffer: u64,
+        token: &CancelToken,
+    ) -> Result<Option<Self>, PlaybackError> {
         let buffer = Arc::new(OutputBuffer::default());
         let shared = buffer.shared.clone();
         shared
@@ -466,7 +532,15 @@ impl Playback {
         // a full buffer in hand rather than a syllable followed by a stall.
         shared.gated.store(prebuffer > 0, Ordering::Relaxed);
 
-        let current = open_output(&buffer, sample_rate)?;
+        let Some(current) = start_output(
+            token,
+            "stream",
+            || open_output(&buffer, sample_rate),
+            thread::sleep,
+        )?
+        else {
+            return Ok(None);
+        };
         let output = thread::Builder::new()
             .name("voicex-tts-output".into())
             .spawn(move || {
@@ -480,11 +554,11 @@ impl Playback {
                 cpal::Error::with_message(ErrorKind::ResourceExhausted, err.to_string())
             })?;
 
-        Ok(Self {
+        Ok(Some(Self {
             shared,
             sample_rate,
             output: Some(output),
-        })
+        }))
     }
 
     pub(super) fn failed(&self) -> bool {
@@ -778,6 +852,51 @@ mod tests {
         assert!(PlaybackError::from(cpal::Error::new(ErrorKind::DeviceBusy)).can_reopen());
         assert!(!PlaybackError::from(cpal::Error::new(ErrorKind::PermissionDenied)).can_reopen());
         assert!(!PlaybackError::UnsupportedFormat("unknown".into()).can_reopen());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn removed_coreaudio_objects_are_retried_but_other_backend_errors_are_not() {
+        let token = super::super::SessionSlot::default().claim();
+        let error =
+            |msg| PlaybackError::Device(cpal::Error::with_message(ErrorKind::BackendError, msg));
+        let mut attempts = [
+            Err(error("An error unknown to the coreaudio-rs API occurred, OSStatus: 560947818")),
+            Err(error("Failed to start audio unit: An error unknown to the coreaudio-rs API occurred, OSStatus: 560227702")),
+            Ok(48_000),
+        ].into_iter();
+        let result = start_output(&token, "rate", || attempts.next().unwrap(), |_| {});
+        assert_eq!(result.unwrap(), Some(48_000));
+        assert!(!error("OSStatus: 5602277020").can_reopen());
+        assert!(!error("Sample rate update timed out").can_reopen());
+    }
+
+    #[test]
+    fn startup_stops_retrying_on_cancellation_or_persistent_device_loss() {
+        let token = super::super::SessionSlot::default().claim();
+        let mut waits = 0;
+        let unavailable = || Err::<(), _>(PlaybackError::NoDevice);
+        let result = start_output(&token, "stream", unavailable, |_| waits += 1);
+        assert!(matches!(result, Err(PlaybackError::NoDevice)));
+        assert_eq!(waits, 3);
+
+        let result = start_output(&token, "stream", unavailable, |_| assert!(token.finish()));
+        assert!(result.unwrap().is_none());
+    }
+
+    #[test]
+    fn cancelling_during_stream_start_discards_the_result() {
+        let token = super::super::SessionSlot::default().claim();
+        let result = start_output(
+            &token,
+            "stream",
+            || {
+                token.finish();
+                Ok(())
+            },
+            |_| panic!("no retry"),
+        );
+        assert!(result.unwrap().is_none());
     }
 
     #[test]

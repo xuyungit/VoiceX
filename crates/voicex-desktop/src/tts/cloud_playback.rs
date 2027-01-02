@@ -42,8 +42,8 @@ pub(super) fn open_output(
     token: &CancelToken,
     read: &CloudRead,
 ) -> Option<Playback> {
-    let playback = match Playback::open(sample_rate, gain, prebuffer) {
-        Ok(playback) => playback,
+    let playback = match Playback::open(sample_rate, gain, prebuffer, token) {
+        Ok(playback) => playback?,
         Err(err) => {
             if let Ok(mut slot) = read.error.lock() {
                 *slot = Some(err.to_string());

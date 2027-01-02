@@ -102,9 +102,13 @@ pub(crate) fn play_ogg(
 ) -> anyhow::Result<()> {
     use SampleRate::*;
     let rates = [Hz48000, Hz24000, Hz16000, Hz12000, Hz8000];
-    let rate = negotiate_sample_rate_among(&rates.map(|r| r as u32))?;
+    let Some(rate) = negotiate_sample_rate_among(&rates.map(|r| r as u32), token)? else {
+        return Ok(());
+    };
     let opus_rate = rates.into_iter().find(|r| *r as u32 == rate).unwrap();
-    let output = Playback::open(rate, gain, 0)?;
+    let Some(output) = Playback::open(rate, gain, 0, token)? else {
+        return Ok(());
+    };
     let mut samples = Vec::with_capacity(4096);
     let mut empty = true;
     ogg_decoder::stream_ogg_opus(
