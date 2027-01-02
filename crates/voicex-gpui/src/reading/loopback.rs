@@ -23,7 +23,6 @@ fn speak(
     let request = Request {
         language: None,
         preview: None,
-        repeat: None,
         target: Some(SelectionTarget::Foreground),
         id: 1,
         progress,
@@ -272,7 +271,6 @@ fn summary_uses_the_clipboard_once_after_an_eligible_selection_miss() {
     let request = Request {
         language: None,
         preview: None,
-        repeat: None,
         target: Some(SelectionTarget::Foreground),
         id: 1,
         progress: Progress::new(kind),
@@ -506,51 +504,4 @@ fn two_history_intents_use_separate_accounts_on_the_same_model() {
         assert_eq!(label, "OpenAI / fixture");
     }
     thread.join().unwrap();
-}
-
-#[test]
-fn repeat_uses_only_the_current_script_and_skips_reselection_and_processing() {
-    let settings = AppSettings {
-        tts_provider_type: "edge".into(),
-        tts_summary_language: SummaryLanguage::Source,
-        ..Default::default()
-    };
-    let speech = Arc::new(Speech::default());
-    let backend: Arc<dyn TtsBackend> = speech.clone();
-    let slot = SessionSlot::default();
-    let (tx, rx) = async_channel::unbounded();
-    let text = "今日の会議は午後です。";
-    let progress = Progress::new(ReadKind::Summary);
-    let repeat = Script {
-        key: "edge".into(),
-        connection: None,
-        menu: routing::Policy::new(&settings).repeat_menu(
-            ReadKind::Summary,
-            &routing::edge_presets(),
-            &settings,
-        ),
-        text: text.into(),
-        source: ReadingSource::Clipboard,
-    };
-    Request {
-        preview: None,
-        repeat: Some(repeat),
-        language: Some("ja".into()),
-        target: Some(SelectionTarget::BeforeTrayMenu),
-        id: 3,
-        progress: progress.clone(),
-        token: slot.claim(),
-        backend: Arc::new(OnceLock::from(backend)),
-        jobs: crossbeam_channel::unbounded().0,
-    }
-    .start(tx, Some(settings), Default::default());
-    let Event::ReadStarted(3, Started::Read(start)) = rx.recv_blocking().unwrap() else {
-        panic!()
-    };
-    assert_eq!(start.counters().llm_count, 0);
-    let requests = speech.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].voice.as_deref(), Some("ja-JP-NanamiNeural"));
-    assert_eq!(requests[0].text, text);
-    assert_eq!(progress.script.lock().unwrap().as_ref().unwrap().text, text);
 }

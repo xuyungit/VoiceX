@@ -2,6 +2,7 @@
 //! test binary reads the supplied settings. Never use live dictation or history.
 //! Reports contain fixed catalog labels and verdicts, never keys, URLs, server
 //! bodies, user-defined names, model IDs from the database, or free-form errors.
+use crate::reading::EngineExt;
 use crate::{
     asr::{
         self, Change, Mode,

@@ -1726,6 +1726,11 @@ pub fn decode_settings(mut raw: serde_json::Value) -> serde_json::Result<AppSett
 /// writing or initializing global storage. Used by CLI tools that share the
 /// desktop app's stored credentials and preferences.
 pub fn load_settings_from_path(path: &Path) -> Result<AppSettings, StorageError> {
+    read_settings_for_update(&open_settings_read_only(path)?)
+}
+
+/// Open an existing, compatible profile for settings and cached catalogues.
+pub fn open_settings_read_only(path: &Path) -> Result<Connection, StorageError> {
     let conn =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
@@ -1735,7 +1740,7 @@ pub fn load_settings_from_path(path: &Path) -> Result<AppSettings, StorageError>
             "Unsupported settings version".into(),
         ));
     }
-    read_settings_for_update(&conn)
+    Ok(conn)
 }
 
 pub fn read_settings_from_connection(conn: &Connection) -> Result<AppSettings, StorageError> {

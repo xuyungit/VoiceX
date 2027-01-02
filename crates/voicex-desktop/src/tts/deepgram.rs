@@ -32,11 +32,12 @@ pub fn preview(s: &AppSettings) -> Result<&'static str, String> {
 }
 
 // The CLI also accepts a complete voice ID as --tts-model for existing scripts.
-pub(super) fn select_model(
+pub(super) fn select_model<'a>(
     s: &mut AppSettings,
-    model: Option<&str>,
-    requested: Option<&str>,
-) -> Result<(), String> {
+    model: Option<&'a str>,
+    requested: Option<&'a str>,
+) -> Result<Option<&'a str>, String> {
+    let mut speaker = requested;
     let family = |id: &str| {
         DeepgramTtsModel::ALL
             .into_iter()
@@ -48,7 +49,7 @@ pub(super) fn select_model(
             s.deepgram_tts_model = m;
         } else {
             s.deepgram_tts_model = family(id)?;
-            *super::voice::provider_voice_slot(s) = id.into();
+            speaker = requested.or(Some(id));
         }
     } else if let Some(id) = requested {
         s.deepgram_tts_model = family(id)?;
@@ -56,7 +57,7 @@ pub(super) fn select_model(
     if let Some(id) = requested {
         voice(s.deepgram_tts_model, id)?;
     }
-    Ok(())
+    Ok(speaker)
 }
 
 pub(super) struct Backend {
@@ -220,6 +221,8 @@ mod tests {
                 "你好".into(),
             )
         };
+        let (_, req) = export(Some("flux-manlok-zh"), None).unwrap();
+        assert_eq!(req.voice.as_deref(), Some("flux-manlok-zh"));
         let (_, req) = export(Some("flux"), None).unwrap();
         assert_eq!(req.voice.as_deref(), Some("flux-haoran-zh"));
         let (selected, req) = export(None, Some("flux-manlok-zh")).unwrap();

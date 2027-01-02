@@ -4,7 +4,7 @@ use super::*;
 use crate::i18n::tr;
 use crate::{
     inputs::{Action, Edit},
-    reading::{Engine, Preferences},
+    reading::{Engine, Preferences, routing::IssueExt},
     tts::TtsVoice,
 };
 use crate::{

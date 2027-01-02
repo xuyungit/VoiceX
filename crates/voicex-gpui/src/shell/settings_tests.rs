@@ -1,5 +1,6 @@
 //! Exercise the settings controls and GPUI's in-memory clipboard with synthetic credentials.
 use super::{Page, Shell};
+use crate::reading::EngineExt;
 use crate::{
     Event,
     inputs::{Action, Edit, Settings},

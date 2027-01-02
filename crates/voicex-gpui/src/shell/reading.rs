@@ -8,7 +8,7 @@ use crate::i18n::tr;
 use crate::{
     hotkey,
     inputs::{Action, Edit, Shortcut},
-    reading::{Engine, Preferences, Prompts, routing::Issue},
+    reading::{Engine, Preferences, Prompts, routing::Issue, routing::IssueExt},
     tts::{Detail, llm_stage::LANGUAGES, reading::ReadKind},
 };
 

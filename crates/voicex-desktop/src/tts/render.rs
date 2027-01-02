@@ -66,12 +66,12 @@ pub struct RenderOptions {
     /// provider is `"system"` (which speaks through the OS without producing
     /// MP3 bytes).
     pub tts_provider: Option<String>,
-    /// Backend-specific voice/speaker id; `None` keeps the provider's configured voice.
+    /// Backend-specific voice/speaker id; `None` uses the desktop voice policy.
     pub voice: Option<String>,
     /// Model override for the selected cloud TTS provider.
     pub tts_model: Option<String>,
     /// Speaking speed multiplier in `0.5..=2.0` (`1.0` = neutral); `None`
-    /// keeps the provider's stored rate.
+    /// uses the selected voice and spoken language's saved rate.
     pub speed: Option<f32>,
     /// LLM preprocessing / translation mode.
     pub llm: LlmMode,
@@ -198,6 +198,21 @@ pub fn build_render_request(
     options: &RenderOptions,
     text: String,
 ) -> Result<(AppSettings, TtsRequest), String> {
+    build_render_request_with_cache(settings, options, text, None)
+}
+
+/// Reuse the profile's offline catalogue when available. Never refresh it on export.
+pub fn build_render_request_with_cache(
+    settings: &AppSettings,
+    options: &RenderOptions,
+    text: String,
+    db: Option<&rusqlite::Connection>,
+) -> Result<(AppSettings, TtsRequest), String> {
+    use super::{
+        catalog::{CachedVoices, Query},
+        reading::{ReadKind, output_language},
+        routing::{self, Issue, Policy},
+    };
     let provider = resolve_tts_provider(settings, options.tts_provider.as_deref())?;
     let mut effective = settings.clone();
     effective.tts_provider_type = provider;
@@ -207,13 +222,13 @@ pub fn build_render_request(
         .as_deref()
         .map(str::trim)
         .filter(|m| !m.is_empty());
-    let voice = options
+    let mut voice = options
         .voice
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty());
     if effective.tts_provider_type == PROVIDER_DEEPGRAM {
-        super::deepgram::select_model(&mut effective, model, voice)?;
+        voice = super::deepgram::select_model(&mut effective, model, voice)?;
     } else if let Some(model) = model {
         match effective.tts_provider_type.as_str() {
             PROVIDER_VOLCENGINE => effective.volc_tts_model = model.parse()?,
@@ -233,22 +248,51 @@ pub fn build_render_request(
         }
     }
 
-    let translated = if let LlmMode::Translate {
+    let kind = if let LlmMode::Translate {
         target_language, ..
     } = &options.llm
     {
         if let Some(target) = target_language.as_deref().filter(|t| !t.trim().is_empty()) {
             effective.tts_translate_target_language = target.to_owned();
         }
-        if voice.is_none() {
-            super::voice::apply_translate_voice_override(&mut effective);
-        }
-        true
+        ReadKind::Translate
     } else {
-        false
+        ReadKind::Read
     };
+    let policy = Policy::new(&effective);
+    let detect = voice.is_none() && policy.needs_detection(kind);
+    let target = output_language(kind, &effective);
+    let language = target.as_deref().or_else(|| {
+        if detect {
+            super::language::detect(&text)
+        } else {
+            None
+        }
+    });
     if let Some(voice) = voice {
-        *provider_voice_slot(&mut effective) = voice.to_string();
+        voice.clone_into(provider_voice_slot(&mut effective));
+    } else if let Some(locale) = language {
+        let engine = policy.engine.expect("validated MP3 provider");
+        let cached = if let (Some(db), Some(query)) = (db, Query::from_settings(&effective)) {
+            CachedVoices::read(db, query.scope())
+                .map_err(|err| format!("Failed to read voice catalogue: {err}"))?
+        } else {
+            None
+        };
+        let rows = cached
+            .map(|entry| entry.voices)
+            .unwrap_or_else(|| routing::inventory(engine, &effective));
+        policy
+            .apply_voice(kind, locale, &rows, &mut effective, false)
+            .map_err(|issue| match issue {
+                Issue::Unsupported => {
+                    format!("The selected TTS model or voice does not support {locale}")
+                }
+                Issue::Missing => {
+                    "The configured voice is unavailable for the selected model".to_owned()
+                }
+                Issue::Unknown => unreachable!(),
+            })?;
     }
 
     let mut request = voice_request(&effective, text);
@@ -272,23 +316,13 @@ pub fn build_render_request(
         }
         // `voice_request` stores normalized rate where 0.5 == 1.0x.
         request.rate = Some((speed * 0.5).clamp(0.25, 1.0));
-    } else if let Some(speed) = effective
-        .tts_voice_preferences
-        .get(&super::voice::translate_voice_key(&effective))
-        .and_then(|prefs| prefs.speeds.get(request.voice.as_deref()?))
-    {
-        let lang = if translated {
-            Some(super::reading::speech_language(
-                &effective.tts_translate_target_language,
-            ))
-        } else if speed.languages.is_empty() {
-            None
-        } else {
-            super::language::detect(&request.text)
-        };
-        if let Some(percent) = speed.resolve(lang.unwrap_or_default()) {
-            request.rate = Some(super::voice::normalized_rate(percent));
-        }
+    } else if let Some(rate) = policy.rate(
+        super::voice::provider_voice(&effective),
+        None,
+        language,
+        (!detect).then_some(request.text.as_str()),
+    ) {
+        request.rate = Some(rate);
     }
 
     Ok((effective, request))
@@ -889,6 +923,102 @@ mod tests {
             resolve_tts_provider(&settings, Some("volcengine")).unwrap(),
             "volcengine"
         );
+    }
+
+    #[test]
+    fn exports_pick_the_speaker_before_resolving_speed() {
+        let mut s = AppSettings {
+            tts_provider_type: "edge".into(),
+            edge_tts_voice: "zh-CN-XiaoxiaoNeural".into(),
+            ..Default::default()
+        };
+        let english = "The report explains how our new speech engine works.";
+        let source = "今天的会议改到下午三点。";
+        let jenny = "en-US-JennyNeural";
+        let guy = "en-US-GuyNeural";
+        let export = |s: &AppSettings, options: &RenderOptions, text: &str| {
+            let (_, r) = build_render_request(s, options, text.into()).unwrap();
+            (r.voice.unwrap(), r.rate.unwrap())
+        };
+        let mut opts = RenderOptions::default();
+        assert_eq!(export(&s, &opts, english), (jenny.into(), 0.5));
+        let p = s.tts_voice_preferences.entry("edge".into()).or_default();
+        p.languages.insert("en".into(), guy.into());
+        p.speeds.entry(guy.into()).or_default().general = Some(135);
+        p.speeds
+            .entry(jenny.into())
+            .or_default()
+            .languages
+            .insert("en".into(), 110);
+        assert_eq!(export(&s, &opts, english), (guy.into(), 0.675));
+        assert_eq!(export(&s, &opts, "42"), (s.edge_tts_voice.clone(), 0.5));
+        opts.llm = LlmMode::Translate {
+            provider_key: None,
+            model: None,
+            source_language: None,
+            target_language: Some("en-US".into()),
+        };
+        assert_eq!(export(&s, &opts, source), (guy.into(), 0.675));
+        s.tts_voice_preferences
+            .get_mut("edge")
+            .unwrap()
+            .translations
+            .insert("en".into(), jenny.into());
+        assert_eq!(export(&s, &opts, source), (jenny.into(), 0.55));
+        opts.voice = Some(guy.into());
+        assert_eq!(export(&s, &opts, source), (guy.into(), 0.675));
+        opts.speed = Some(1.5);
+        assert_eq!(export(&s, &opts, source), (guy.into(), 0.75));
+    }
+
+    #[test]
+    fn exports_use_the_cached_catalogue_and_respect_fixed_mode() {
+        use crate::tts::{
+            catalog::{CachedVoices, Query},
+            routing::edge_presets,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let db = voicex_core::storage::Database::open(dir.path()).unwrap();
+        let mut s = AppSettings {
+            tts_provider_type: "edge".into(),
+            edge_tts_voice: "zh-CN-XiaoxiaoNeural".into(),
+            ..Default::default()
+        };
+        let mut rows = edge_presets();
+        rows.retain(|v| v.language != "en-US");
+        rows.push(crate::tts::TtsVoice {
+            id: "en-GB-RyanNeural".into(),
+            name: "Ryan".into(),
+            language: "en-GB".into(),
+            secondary: vec![],
+        });
+        CachedVoices {
+            fetched: 1,
+            voices: rows,
+        }
+        .store(&db, Query::from_settings(&s).unwrap().scope())
+        .unwrap();
+        let render = |s: &AppSettings| {
+            build_render_request_with_cache(
+                s,
+                &RenderOptions::default(),
+                "The report explains how our new speech engine works.".into(),
+                Some(db.connection()),
+            )
+            .unwrap()
+            .1
+        };
+        assert_eq!(render(&s).voice.as_deref(), Some("en-GB-RyanNeural"));
+        let p = s.tts_voice_preferences.entry("edge".into()).or_default();
+        p.automatic = Some(false);
+        p.speeds
+            .entry(s.edge_tts_voice.clone())
+            .or_default()
+            .languages
+            .insert("en".into(), 90);
+        let r = render(&s);
+        assert_eq!(r.voice.as_ref(), Some(&s.edge_tts_voice));
+        assert_eq!(r.rate, Some(0.45));
     }
 
     #[test]

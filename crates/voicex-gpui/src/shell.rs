@@ -1,5 +1,6 @@
 use crate::dictation::History;
 use crate::i18n::tr;
+use crate::reading::EngineExt;
 use crate::{
     Bus, Event,
     hud::state::VisualStyleMode as Style,
@@ -83,11 +84,6 @@ pub struct Shell {
     pub live: bool,
     pub rows: Vec<Step>,
 }
-pub(crate) fn spoken_label(code: &str) -> &str {
-    let (zh, en, _) = voices::language(code);
-    if crate::i18n::english() { en } else { zh }
-}
-
 impl Shell {
     pub fn new(bus: Bus, live: bool, interactive: bool) -> Self {
         Self {

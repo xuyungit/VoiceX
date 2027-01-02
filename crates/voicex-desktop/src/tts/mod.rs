@@ -45,6 +45,7 @@ pub mod piece;
 pub mod read_session;
 pub mod reading;
 pub mod render;
+pub mod routing;
 pub use voicex_core::settings::{Detail, seed_model};
 
 pub mod text_stage;

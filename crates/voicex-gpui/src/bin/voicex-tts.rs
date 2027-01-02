@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use voicex_core::settings::AppSettings;
-use voicex_core::storage::load_settings_from_path;
+use voicex_core::storage::{open_settings_read_only, read_settings_for_update};
 use voicex_desktop::tts::render::{
-    LlmMode, RenderEvent, RenderOptions, build_render_request, default_db_path,
+    LlmMode, RenderEvent, RenderOptions, build_render_request_with_cache, default_db_path,
     default_output_path, optimize_text_for_speech, resolve_llm_stage, synthesize_to_writer,
 };
 
@@ -54,10 +54,10 @@ Arguments:
 Options:
   -o, --output <FILE>          Output MP3 path [default: <INPUT_FILE>.mp3]
       --tts <PROVIDER>         TTS provider: edge, volcengine, aliyun, assemblyai, deepgram, gemini, openai, mimo, azure
-      --voice <VOICE>          Voice / speaker ID for the selected TTS provider
+      --voice <VOICE>          Override the voice selected for the spoken language
       --tts-model <MODEL>      Volcengine, AssemblyAI, Deepgram (aura-2 or flux), Aliyun, OpenAI or Gemini model
       --speed <MULTIPLIER>     Speaking speed multiplier in 0.5..=2.0 (1.0 = normal)
-                               Unavailable for Gemini and MiMo MP3 export
+                               Overrides saved speeds. Unavailable for Gemini and MiMo MP3 export
       --llm <PROVIDER|off>     LLM provider for speech cleanup: follow, volcengine, openai,
                                qwen, deepseek, gemini, anthropic, custom:<id>, or 'off'
       --no-llm                 Skip LLM optimization and synthesize the raw file content
@@ -225,25 +225,27 @@ impl CliArgs {
     }
 }
 
-fn load_app_settings(explicit_db: Option<PathBuf>, quiet: bool) -> Result<AppSettings, String> {
-    if let Some(path) = explicit_db {
-        return load_settings_from_path(&path)
-            .map_err(|err| format!("failed to read settings from {}: {err}", path.display()));
-    }
-    let Some(path) = default_db_path() else {
-        return Ok(AppSettings::default());
+fn load_app_settings(
+    explicit_db: Option<PathBuf>,
+    quiet: bool,
+) -> Result<(AppSettings, Option<rusqlite::Connection>), String> {
+    let explicit = explicit_db.is_some();
+    let Some(path) = explicit_db.or_else(default_db_path) else {
+        return Ok((AppSettings::default(), None));
     };
-    if !path.exists() {
+    if !explicit && !path.exists() {
         if !quiet {
             eprintln!(
                 "note: settings database not found at {}; using built-in defaults",
                 path.display()
             );
         }
-        return Ok(AppSettings::default());
+        return Ok((AppSettings::default(), None));
     }
-    load_settings_from_path(&path)
-        .map_err(|err| format!("failed to read settings from {}: {err}", path.display()))
+    let failure = |err| format!("failed to read settings from {}: {err}", path.display());
+    let db = open_settings_read_only(&path).map_err(failure)?;
+    let settings = read_settings_for_update(&db).map_err(failure)?;
+    Ok((settings, Some(db)))
 }
 
 fn run() -> Result<(), String> {
@@ -270,9 +272,11 @@ fn run() -> Result<(), String> {
         return Err(format!("input file {} is empty", input_path.display()));
     }
 
-    let settings = load_app_settings(db_path, quiet)?;
+    let (settings, db) = load_app_settings(db_path, quiet)?;
     // Do not send a local-only request to a cleanup service before detecting unsupported export.
-    let (effective_settings, mut request) = build_render_request(&settings, &options, raw_text)?;
+    let (effective_settings, mut request) =
+        build_render_request_with_cache(&settings, &options, raw_text, db.as_ref())?;
+    drop(db);
     let raw_text = std::mem::take(&mut request.text);
 
     let prepared_text = match resolve_llm_stage(&settings, &options.llm)? {

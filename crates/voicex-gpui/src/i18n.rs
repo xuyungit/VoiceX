@@ -884,8 +884,6 @@ pub(crate) fn english_text(text: &str) -> &str {
         "不支持此语言" => "Unsupported language",
         "已保存的音色不可用" => "Saved voice unavailable",
         "已保存的音色不可用，请重新选择。" => "The saved voice is unavailable. Choose another voice.",
-        "换语言重读（云端可能再次计费）" => "Read again in another language (cloud charges may apply)",
-        "换语言重读" => "Read again in another language",
         "同一语言的声线一起下载。开启匹配后会按朗读语言选择。" => "Voices are installed together by language. Matching chooses a voice for the spoken language.",
         "音色" => "Voice",
         "可以按语言、名称或 ID 搜索。更换音色后在下一次朗读时生效。" => "Search by language, name or ID. Changes apply to the next reading.",

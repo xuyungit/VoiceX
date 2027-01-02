@@ -3,7 +3,11 @@ use super::*;
 use crate::shell::model_status::message;
 use crate::tts::neutts as local;
 
-pub(super) use crate::shell::spoken_label as language;
+pub(super) fn language(code: &str) -> &str {
+    let (zh, en, _) = voices::language(code);
+    if crate::i18n::english() { en } else { zh }
+}
+
 fn preset((lang, v): (&str, &local::Voice)) -> (String, String) {
     let gender = if v.female { tr("女声") } else { tr("男声") };
     (

@@ -12,56 +12,15 @@ use crate::{
     },
 };
 use crossbeam_channel::Sender;
-use serde::{Deserialize, Serialize};
+
 use std::collections::HashMap;
-use voicex_core::{
-    settings::AppSettings,
-    storage::{Database, get_user_config_value_in, set_user_config_value_in},
-};
+use voicex_core::{settings::AppSettings, storage::Database};
 
-const DAY: i64 = 24 * 60 * 60;
-
-#[derive(Serialize, Deserialize)]
-struct Entry {
-    fetched: i64,
-    voices: Vec<TtsVoice>,
-}
-
-fn cache_key(scope: Scope) -> String {
-    format!("tts_voices_v1:{}", scope.fingerprint())
-}
-
-impl Entry {
-    fn read(db: &Database, scope: Scope) -> anyhow::Result<Option<Self>> {
-        Ok(
-            get_user_config_value_in(db.connection(), &cache_key(scope))?
-                .map(|json| serde_json::from_str(&json))
-                .transpose()?,
-        )
-    }
-
-    fn store(&self, db: &Database, scope: Scope) -> anyhow::Result<()> {
-        set_user_config_value_in(
-            db.connection(),
-            &cache_key(scope),
-            &serde_json::to_string(self)?,
-        )?;
-        // Bound account churn without reading every regional catalog into Rust.
-        db.connection().execute(
-            "DELETE FROM user_config WHERE key IN (
-                SELECT key FROM user_config WHERE key GLOB 'tts_voices_v1:*'
-                ORDER BY CASE WHEN json_valid(value) THEN json_extract(value, '$.fetched') END DESC,
-                         rowid DESC LIMIT -1 OFFSET 32
-            )",
-            [],
-        )?;
-        Ok(())
-    }
-
-    fn fresh(&self, now: i64) -> bool {
-        (0..DAY).contains(&now.saturating_sub(self.fetched))
-    }
-}
+use catalog::CachedVoices as Entry;
+#[cfg(test)]
+use catalog::{DAY, cache_key};
+#[cfg(test)]
+use voicex_core::storage::get_user_config_value_in;
 
 pub struct Request {
     pub id: u64,
@@ -110,7 +69,7 @@ impl Catalog {
         }
         let rows = Snapshot::default();
         if let (Some(db), Some(sc)) = (db, scope) {
-            match Entry::read(db, sc) {
+            match Entry::read(db.connection(), sc) {
                 Ok(Some(entry)) => {
                     let _ = rows.set(entry.voices);
                 }
@@ -179,7 +138,7 @@ impl Catalog {
             return None;
         };
         if let Some(db) = db {
-            match Entry::read(db, scope) {
+            match Entry::read(db.connection(), scope) {
                 Ok(Some(entry))
                     if !force && entry.fresh(now) && !self.pending.contains_key(&scope) =>
                 {
@@ -313,7 +272,10 @@ mod tests {
         ));
         db.close().unwrap();
         let db = Database::open(dir.path()).unwrap();
-        let fetched = Entry::read(&db, r.scope).unwrap().unwrap().fetched;
+        let fetched = Entry::read(db.connection(), r.scope)
+            .unwrap()
+            .unwrap()
+            .fetched;
         let mut catalog = Catalog::default();
         r.id = 2;
         assert!(
@@ -348,7 +310,7 @@ mod tests {
             rx.try_recv(),
             Ok(Event::Inputs(Action::Voices(4, Engine::Edge, Err(_))))
         ));
-        let retained = Entry::read(&db, r.scope).unwrap().unwrap();
+        let retained = Entry::read(db.connection(), r.scope).unwrap().unwrap();
         assert_eq!(retained.fetched, fetched);
         assert_eq!(retained.voices, rows());
         r.force = true;
@@ -381,8 +343,13 @@ mod tests {
         }
         .store(&db, saved)
         .unwrap();
-        let check_miss =
-            |s: &AppSettings| assert!(Entry::read(&db, request(s, 2).scope).unwrap().is_none());
+        let check_miss = |s: &AppSettings| {
+            assert!(
+                Entry::read(db.connection(), request(s, 2).scope)
+                    .unwrap()
+                    .is_none()
+            )
+        };
         s.azure_tts_region = "eastasia".into();
         check_miss(&s);
         s.azure_tts_region = "eastus".into();
@@ -406,7 +373,16 @@ mod tests {
                 .unwrap();
             assert!(!key.contains("private-key") && !value.contains("private-key"));
         }
-        assert!(Entry::read(&db, empty).unwrap().unwrap().voices.is_empty());
-        assert_eq!(Entry::read(&db, saved).unwrap().unwrap().voices, rows());
+        assert!(
+            Entry::read(db.connection(), empty)
+                .unwrap()
+                .unwrap()
+                .voices
+                .is_empty()
+        );
+        assert_eq!(
+            Entry::read(db.connection(), saved).unwrap().unwrap().voices,
+            rows()
+        );
     }
 }

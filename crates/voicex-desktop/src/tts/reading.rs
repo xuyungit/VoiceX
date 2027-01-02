@@ -3,7 +3,7 @@ use super::{AppSettings, SpeechProgress, TtsRequest};
 use crate::selection::SelectionError;
 use std::time::Duration;
 
-/// Language codes shared by reading controls, repeat menus and multilingual backends.
+/// Language codes shared by reading controls and multilingual backends.
 pub const SPOKEN_LANGUAGES: &[&str] = &[
     "zh", "en", "ja", "ko", "de", "fr", "es", "it", "pt", "ru", "nl", "yue", "ar", "vi", "tr",
     "sv", "da", "fi",
@@ -237,6 +237,19 @@ impl ReadingPhase {
 }
 
 pub const PROVIDER_EDGE: &str = "edge";
+
+pub fn output_language(kind: ReadKind, s: &AppSettings) -> Option<String> {
+    use voicex_core::settings::SummaryLanguage;
+    match kind {
+        ReadKind::Read => None,
+        ReadKind::Translate => Some(s.tts_translate_target_language.clone()),
+        ReadKind::Summary => match &s.tts_summary_language {
+            SummaryLanguage::Source => None,
+            SummaryLanguage::Ui => Some(voicex_core::ui_locale::resolve_ui_locale(&s.ui_language)),
+            SummaryLanguage::Fixed(lang) => Some(lang.clone()),
+        },
+    }
+}
 
 pub fn speech_language(locale: &str) -> &str {
     locale.split(['-', '_']).next().unwrap_or_default()

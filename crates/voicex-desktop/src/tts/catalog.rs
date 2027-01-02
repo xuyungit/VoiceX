@@ -2,9 +2,12 @@
 //! provider error body, custom voice description or preview text reaches UI.
 use super::{AppSettings, TtsVoice, aliyun, azure, cloud_http_client, voice};
 use reqwest::{Client, RequestBuilder};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, time::Duration};
+use voicex_core::storage::{
+    Database, StorageError, get_user_config_value_in, set_user_config_value_in,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Scope([u8; 32]);
@@ -12,6 +15,52 @@ pub struct Scope([u8; 32]);
 impl Scope {
     pub fn fingerprint(self) -> String {
         hex::encode(self.0)
+    }
+}
+
+pub const DAY: i64 = 24 * 60 * 60;
+
+#[derive(Serialize, Deserialize)]
+pub struct CachedVoices {
+    pub fetched: i64,
+    pub voices: Vec<TtsVoice>,
+}
+
+pub fn cache_key(scope: Scope) -> String {
+    format!("tts_voices_v1:{}", scope.fingerprint())
+}
+
+impl CachedVoices {
+    pub fn read(conn: &rusqlite::Connection, scope: Scope) -> Result<Option<Self>, StorageError> {
+        get_user_config_value_in(conn, &cache_key(scope))?
+            .map(|json| {
+                serde_json::from_str(&json)
+                    .map_err(|e| StorageError::SerializeFailed(e.to_string()))
+            })
+            .transpose()
+    }
+
+    pub fn store(&self, db: &Database, scope: Scope) -> Result<(), StorageError> {
+        set_user_config_value_in(
+            db.connection(),
+            &cache_key(scope),
+            &serde_json::to_string(self)
+                .map_err(|e| StorageError::SerializeFailed(e.to_string()))?,
+        )?;
+        // Bound account churn without reading every regional catalog into Rust.
+        db.connection().execute(
+            "DELETE FROM user_config WHERE key IN (
+                SELECT key FROM user_config WHERE key GLOB 'tts_voices_v1:*'
+                ORDER BY CASE WHEN json_valid(value) THEN json_extract(value, '$.fetched') END DESC,
+                         rowid DESC LIMIT -1 OFFSET 32
+            )",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn fresh(&self, now: i64) -> bool {
+        (0..DAY).contains(&now.saturating_sub(self.fetched))
     }
 }
 
