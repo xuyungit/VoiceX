@@ -3,6 +3,12 @@ use super::{AppSettings, SpeechProgress, TtsRequest};
 use crate::selection::SelectionError;
 use std::time::Duration;
 
+/// Language codes shared by reading controls, repeat menus and multilingual backends.
+pub const SPOKEN_LANGUAGES: &[&str] = &[
+    "zh", "en", "ja", "ko", "de", "fr", "es", "it", "pt", "ru", "nl", "yue", "ar", "vi", "tr",
+    "sv", "da", "fi",
+];
+
 /// What a reading session does with its text before speaking it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadKind {

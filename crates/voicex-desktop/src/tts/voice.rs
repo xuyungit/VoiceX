@@ -85,10 +85,9 @@ pub fn cloud_backend_for_language(
         }
         PROVIDER_ALIYUN => {
             let mut backend = AliyunBackend::new(AliyunConfig::from_settings(settings?));
-            backend.language = language
-                .and_then(|l| super::qwen_mlx::LANGUAGES.iter().find(|v| v.code == l))
-                .map(|v| v.name)
-                .unwrap_or("Auto");
+            if let Some(code) = language {
+                backend.set_language(code);
+            }
             Arc::new(backend)
         }
         PROVIDER_DEEPSEEK => Arc::new(DeepSeekBackend::new(
@@ -149,6 +148,7 @@ macro_rules! selected_voice {
             PROVIDER_ALIYUN => match $s.aliyun_tts_model.as_str() {
                 aliyun::MODEL_QWEN_AUDIO => $($borrow)+ $s.aliyun_tts_voice_qwen_audio,
                 aliyun::MODEL_QWEN_AUDIO_31 => $($borrow)+ $s.aliyun_tts_voice_qwen_audio31,
+                aliyun::MODEL_QWEN_AUDIO_4 => $($borrow)+ $s.aliyun_tts_voice_qwen_audio4,
                 aliyun::MODEL_COSYVOICE => $($borrow)+ $s.aliyun_tts_voice_cosy_voice,
                 aliyun::MODEL_COSYVOICE_V35 => $($borrow)+ $s.aliyun_tts_voice_cosy_voice_v35,
                 // Unknown saved model IDs follow aliyun::spec_for.
@@ -434,8 +434,8 @@ mod tests {
     #[test]
     fn aliyun_reads_and_overrides_only_the_selected_family() {
         use crate::tts::aliyun::{
-            MODEL_COSYVOICE, MODEL_COSYVOICE_V35, MODEL_QWEN_AUDIO, MODEL_QWEN_AUDIO_31,
-            MODEL_QWEN3,
+            MODEL_COSYVOICE, MODEL_COSYVOICE_V35, MODEL_QWEN_AUDIO, MODEL_QWEN_AUDIO_4,
+            MODEL_QWEN_AUDIO_31, MODEL_QWEN3,
         };
 
         let mut settings = AppSettings {
@@ -443,6 +443,7 @@ mod tests {
             aliyun_tts_voice_qwen3: "Dylan".into(),
             aliyun_tts_voice_qwen_audio: "longanfengyue".into(),
             aliyun_tts_voice_qwen_audio31: "xieshurou_v3.1".into(),
+            aliyun_tts_voice_qwen_audio4: "chengshuyan_v4".into(),
             aliyun_tts_voice_cosy_voice: "longanyang".into(),
             aliyun_tts_voice_cosy_voice_v35: "cosyvoice-v3.5-flash-vd-test".into(),
             ..Default::default()
@@ -451,6 +452,7 @@ mod tests {
             (MODEL_QWEN3, "Dylan"),
             (MODEL_QWEN_AUDIO, "longanfengyue"),
             (MODEL_QWEN_AUDIO_31, "xieshurou_v3.1"),
+            (MODEL_QWEN_AUDIO_4, "chengshuyan_v4"),
             (MODEL_COSYVOICE, "longanyang"),
             (MODEL_COSYVOICE_V35, "cosyvoice-v3.5-flash-vd-test"),
             // Unknown saved models use the Qwen3 voice but retain their own override key.

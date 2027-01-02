@@ -20,7 +20,7 @@ Edge 首次加载需要联网，无需密钥。Azure 按区域和密钥区分列
 
 缓存保存在当前用户的本地数据库，最多保留 32 份列表，不参与同步。缓存使用配置的 SHA-256 摘要作为索引，内容只包含获取时间、音色 ID、名称和语言，不另存密钥。
 
-[查询实现](../crates/voicex-desktop/src/tts/catalog.rs)沿用各自合成服务的主机。Azure 使用区域域名，阿里云使用北京地域的 DashScope 公共域名。阿里云适用模型为 Qwen-Audio 3.0 / 3.1 TTS Flash 和 CosyVoice v3 / v3.5 Flash。Qwen3-TTS Flash 保留预置列表。自定义音色未提供语言信息，普通朗读和翻译朗读都可选择。点 **ID** 可单独手填，清空翻译音色后沿用普通朗读音色。
+[查询实现](../crates/voicex-desktop/src/tts/catalog.rs)沿用各自合成服务的主机。Azure 使用区域域名，阿里云使用北京地域的 DashScope 公共域名。阿里云适用模型为 Qwen-Audio 3.0 / 3.1 TTS Flash、Qwen-Audio 4 TTS 和 CosyVoice v3 / v3.5 Flash。Qwen3-TTS Flash 保留预置列表。自定义音色未提供语言信息，普通朗读和翻译朗读都可选择。百炼和 Azure 在常用音色、译文音色列表末尾提供「自定义音色」，选中后可输入音色 ID。选择预设音色会收起输入框，译文音色也可选择「跟随声音设置」。
 
 ## 验证
 

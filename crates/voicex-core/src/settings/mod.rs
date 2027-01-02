@@ -187,6 +187,7 @@ pub static OPENAI_TTS: LazyLock<SpeechCatalog> = LazyLock::new(|| {
 
 pub mod seed_model;
 pub use seed_model::{DEFAULT_RESOURCE_ID, SeedTtsModel};
+pub const QWEN_AUDIO_4_DEFAULT_VOICE: &str = "suhuaining_v4";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -716,6 +717,7 @@ pub struct AppSettings {
     /// `qwen-audio-3.1-tts-flash` rejects every 3.0 id, so it gets its own.
     /// Serializes as `aliyunTtsVoiceQwenAudio31`.
     pub aliyun_tts_voice_qwen_audio31: String,
+    pub aliyun_tts_voice_qwen_audio4: String,
     /// Underscore before `voice` so serde camelCase matches the persisted key
     /// `aliyunTtsVoiceCosyVoice`. `cosyvoice` as one word serializes as
     /// `Cosyvoice` and the picker writes a field the backend never reads —
@@ -726,7 +728,7 @@ pub struct AppSettings {
     /// so the persisted key is `aliyunTtsVoiceCosyVoiceV35`.
     pub aliyun_tts_voice_cosy_voice_v35: String,
     /// Natural-language style instruction, sent to the models that accept one
-    /// (Qwen-Audio 3.x, CosyVoice v3.5). Empty sends none.
+    /// (Qwen-Audio, CosyVoice v3.5). Empty sends none.
     pub aliyun_tts_instruction: String,
     /// Normalized like the system voice's. Every family takes the same
     /// 0.5..=2.0 multiplier, so one pair covers them.
@@ -1097,6 +1099,7 @@ impl Default for AppSettings {
             aliyun_tts_voice_qwen3: "Cherry".to_string(),
             aliyun_tts_voice_qwen_audio: "longanfengyue".to_string(),
             aliyun_tts_voice_qwen_audio31: "anxiaolan_v3.1".to_string(),
+            aliyun_tts_voice_qwen_audio4: QWEN_AUDIO_4_DEFAULT_VOICE.into(),
             aliyun_tts_voice_cosy_voice: "longanyang".to_string(),
             aliyun_tts_voice_cosy_voice_v35: String::new(),
             aliyun_tts_instruction: "语调平和，语速均匀，音量稳定，客观陈述，不夸张不起伏"

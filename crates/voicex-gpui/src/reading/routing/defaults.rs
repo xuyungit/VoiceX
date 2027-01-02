@@ -46,6 +46,10 @@ pub(super) fn strategy(engine: Option<Engine>, s: &AppSettings) -> Strategy {
             }
             aliyun::MODEL_QWEN_AUDIO => Native(&[("zh", "longanfengyue"), ("en", "loongeva_v3.6")]),
             aliyun::MODEL_QWEN_AUDIO_31 => Native(&[("zh", "anxiaolan_v3.1"), ("en", "Abby_v3.1")]),
+            aliyun::MODEL_QWEN_AUDIO_4 => Native(&[
+                ("zh", voicex_core::settings::QWEN_AUDIO_4_DEFAULT_VOICE),
+                ("en", "Claire_v4"),
+            ]),
             aliyun::MODEL_COSYVOICE => Native(&[
                 ("zh", "longanyang"),
                 ("en", "loongabby_v3"),

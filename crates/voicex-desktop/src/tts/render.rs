@@ -880,6 +880,11 @@ mod tests {
                 aliyun::MODEL_QWEN_AUDIO_31,
                 "aliyunTtsVoiceQwenAudio31",
             ),
+            (
+                "aliyun",
+                aliyun::MODEL_QWEN_AUDIO_4,
+                "aliyunTtsVoiceQwenAudio4",
+            ),
             ("aliyun", aliyun::MODEL_COSYVOICE, "aliyunTtsVoiceCosyVoice"),
             (
                 "aliyun",

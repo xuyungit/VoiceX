@@ -79,6 +79,48 @@ pub(super) const QWEN_AUDIO: [Preset; 19] = [
     ),
 ];
 
+/// Qwen-Audio 4. Locale denotes the voice's primary style, not a language restriction.
+/// https://help.aliyun.com/zh/model-studio/qwen-audio-tts-voice-list
+pub(super) const QWEN_AUDIO_4: [Preset; 33] = [
+    (
+        voicex_core::settings::QWEN_AUDIO_4_DEFAULT_VOICE,
+        "苏怀宁（有声书）",
+        "zh-CN",
+    ),
+    ("chengshuyan_v4", "程书晏（有声书）", "zh-CN"),
+    ("xuyanchu_v4", "许言初（新闻）", "zh-CN"),
+    ("wenhuaizhi_v4", "闻怀之（旁白）", "zh-CN"),
+    ("longxiu_v4", "龙修（有声书）", "zh-CN"),
+    ("huozhuoshi_v4", "霍拙石（旁白）", "zh-CN"),
+    ("anmingyuan_v4", "安明远（有声书）", "zh-CN"),
+    ("liangmoheng_v4", "梁墨衡（说书人）", "zh-CN"),
+    ("Claire_v4", "Claire（英文女声）", "en-US"),
+    ("Ethan_v4", "Ethan（英文男声）", "en-US"),
+    ("Abby_v4", "Abby（美式女声）", "en-US"),
+    ("Beth_v4", "Beth（美式女声）", "en-US"),
+    ("Cally_v4", "Cally（美式女声）", "en-US"),
+    ("longanlingxin_v4", "龙安灵心（社交陪伴）", "zh-CN"),
+    ("longanlingxi_v4", "龙安灵希（社交陪伴）", "zh-CN"),
+    ("longanfengyue_v4", "龙安风悦（社交陪伴）", "zh-CN"),
+    ("tangxiaoning_v4", "唐小柠（小女孩）", "zh-CN"),
+    ("longanhuan_v4", "龙安欢（社交陪伴）", "zh-CN"),
+    ("xunanchuan_v4", "许南川（社交陪伴）", "zh-CN"),
+    ("fangqingyue_v4", "方清越（体育解说）", "zh-CN"),
+    ("hanjinzhou_v4", "韩劲舟（体育解说）", "zh-CN"),
+    ("heyaochen_v4", "贺曜辰（体育解说）", "zh-CN"),
+    ("zhouzhiheng_v4", "周知衡（体育解说）", "zh-CN"),
+    ("chenganhe_v4", "程安和（客服）", "zh-CN"),
+    ("linyujia_v4", "林语嘉（客服）", "zh-CN"),
+    ("qiaoqingyou_v4", "乔晴悠（客服）", "zh-CN"),
+    ("suyuan_v4", "苏予安（客服）", "zh-CN"),
+    ("fangtinglan_v4", "方庭岚（客服）", "zh-CN"),
+    ("chenzhaoyang_v4", "陈昭阳（客服）", "zh-CN"),
+    ("longxiaoxia_v4", "龙小夏（语音助手）", "zh-CN"),
+    ("yuxiaoyun_v4", "于小云（广播）", "zh-CN"),
+    ("longling_v4", "龙铃（童声）", "zh-CN"),
+    ("longniuniu_v4", "龙牛牛（儿童有声书）", "zh-CN"),
+];
+
 /// Qwen-Audio-3.1-TTS system voices: every non-character voice on the published
 /// list (the 15 role-play voices are reachable through the picker's typed-id
 /// path). All carry a `_v3.1` suffix, and 3.0's ids — basic voices included —

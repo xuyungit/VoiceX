@@ -4,10 +4,7 @@ use crate::i18n::tr;
 mod language;
 pub(crate) mod routing;
 pub(crate) mod voices;
-pub(crate) const SPOKEN_LANGUAGES: &[&str] = &[
-    "zh", "en", "ja", "ko", "de", "fr", "es", "it", "pt", "ru", "nl", "yue", "ar", "vi", "tr",
-    "sv", "da", "fi",
-];
+pub(crate) use crate::tts::reading::SPOKEN_LANGUAGES;
 use crate::{
     Event, Lab,
     dictation::Job,

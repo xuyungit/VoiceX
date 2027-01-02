@@ -2132,6 +2132,72 @@ async fn edge_pickers_are_enabled_while_cached_voices_refresh(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+async fn custom_voice_is_last_and_can_return_to_preset_or_follow(cx: &mut TestAppContext) {
+    use crate::{
+        i18n::tr,
+        reading::{Engine, routing::inventory},
+        tts::{aliyun, reading::ReadKind},
+    };
+    let settings = AppSettings {
+        tts_provider_type: "aliyun".into(),
+        aliyun_tts_model: aliyun::MODEL_QWEN_AUDIO_4.into(),
+        ..Default::default()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(3300.)));
+    cx.update_window(handle.into(), |_, _, cx| {
+        shell.update(cx, |s, cx| {
+            let mut voices = inventory(Engine::Aliyun, &settings);
+            voices.truncate(1);
+            s.inputs.voices = Some(voices);
+            s.voice_pickers = None;
+            cx.notify();
+        })
+    })
+    .unwrap();
+    for (control, input, last) in [
+        ("reading-voice", "reading-voice-id", 1usize),
+        ("translated-voice", "translated-voice-id", 2usize),
+    ] {
+        if control == "translated-voice" {
+            click(cx, handle, "tab-translate");
+        }
+        click(cx, handle, control);
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(input).is_none());
+            assert_eq!(
+                w.find(("voice-option", last)).label().unwrap(),
+                tr("自定义音色")
+            );
+        })
+        .unwrap();
+        click_menu_row(cx, handle, "voice-menu", ("voice-option", last));
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find(input).bounds().top() >= w.find(control).bounds().bottom());
+        })
+        .unwrap();
+        click(cx, handle, control);
+        assert!(rx.is_empty());
+        click_menu_row(cx, handle, "voice-menu", ("voice-option", 0usize));
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(input).is_none());
+        })
+        .unwrap();
+        let Ok(Event::Inputs(Action::Save(edit))) = rx.try_recv() else {
+            panic!("missing voice choice")
+        };
+        match edit {
+            Edit::Voice(_, id) => assert_eq!(id, settings.aliyun_tts_voice_qwen_audio4),
+            Edit::VoiceFor(ReadKind::Translate, _, id) => assert!(id.is_empty()),
+            _ => panic!("unexpected voice choice"),
+        }
+    }
+}
+
+#[gpui_kit::test]
 async fn reading_voice_id_edit_preserves_the_translation_and_catalog(cx: &mut TestAppContext) {
     let mut settings = AppSettings {
         tts_provider_type: "aliyun".into(),
@@ -2144,11 +2210,12 @@ async fn reading_voice_id_edit_preserves_the_translation_and_catalog(cx: &mut Te
         .unwrap();
     let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
     cx.simulate_window_resize(handle.into(), size(px(940.), px(3300.)));
-    click(cx, handle, "reading-voice-mode");
+    click(cx, handle, "reading-voice");
+    click_menu_row(cx, handle, "voice-menu", ("voice-option", 1usize));
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
         assert!(w.try_find("translated-voice").is_none());
-        w.click("reading-voice-id", cx);
+        // Selecting Custom voice focuses the editor for immediate typing.
         w.press("secondary-a", cx);
         w.input("manual-id", cx);
         w.press("enter", cx);
@@ -2169,7 +2236,6 @@ async fn reading_voice_id_edit_preserves_the_translation_and_catalog(cx: &mut Te
         });
     })
     .unwrap();
-    click(cx, handle, "reading-voice-mode");
     click(cx, handle, "refresh-voices");
     assert!(matches!(
         rx.try_recv(),

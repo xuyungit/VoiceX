@@ -778,6 +778,8 @@ impl AppSettings {
             self.azure_tts_voice.clone_from(&DEFAULTS.azure_tts_voice)
         }
         if bound("tts:aliyun") {
+            self.aliyun_tts_voice_qwen_audio4
+                .clone_from(&DEFAULTS.aliyun_tts_voice_qwen_audio4);
             self.aliyun_tts_voice_cosy_voice
                 .clone_from(&DEFAULTS.aliyun_tts_voice_cosy_voice);
             self.aliyun_tts_voice_cosy_voice_v35
@@ -1158,6 +1160,25 @@ mod tests {
             assert_eq!(settings.mimo_tts_rate, 0.4);
             assert_eq!(settings.deepseek_tts_rate, 0.75);
         }
+    }
+
+    #[test]
+    fn rotating_bailian_credentials_detaches_the_private_qwen4_voice() {
+        let mut s = AppSettings {
+            aliyun_tts_api_key: "key-a".into(),
+            aliyun_tts_voice_qwen_audio4: "private-voice".into(),
+            ..Default::default()
+        };
+        s.import_services();
+        let id = &s.services.bindings["tts:aliyun"];
+        let mut account = s.services.get(id).unwrap().clone();
+        assert_eq!(s.aliyun_tts_voice_qwen_audio4, "private-voice");
+        account.access.key = "key-b".into();
+        s.save_account(account).unwrap();
+        assert_eq!(
+            s.aliyun_tts_voice_qwen_audio4,
+            DEFAULTS.aliyun_tts_voice_qwen_audio4
+        );
     }
 
     #[test]

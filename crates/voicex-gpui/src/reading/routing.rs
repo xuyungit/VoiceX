@@ -18,6 +18,7 @@ pub(crate) struct Policy {
     pub base: String,
     seed3: bool,
     qwen: bool,
+    qwen4: bool,
     english: String,
     legacy_neu: bool,
 }
@@ -97,6 +98,8 @@ impl Policy {
             summary: output_language(ReadKind::Summary, s),
             ui: voicex_core::ui_locale::resolve_ui_locale(&s.ui_language),
             seed3: engine == Some(Engine::Volcengine) && s.volc_tts_model == SeedTtsModel::V3,
+            qwen4: engine == Some(Engine::Aliyun)
+                && s.aliyun_tts_model == aliyun::MODEL_QWEN_AUDIO_4,
             qwen: engine == Some(Engine::QwenMlx)
                 || (engine == Some(Engine::Aliyun) && s.aliyun_tts_model == aliyun::MODEL_QWEN3),
             english: s.neutts_english_voice.clone(),
@@ -147,7 +150,7 @@ impl Policy {
             Some(Engine::DeepSeek) => DEEPSEEK,
             _ if self.qwen => &QWEN,
             Some(Engine::OpenAi | Engine::Gemini) => COMMON,
-            _ if self.seed3 => super::SPOKEN_LANGUAGES,
+            _ if self.seed3 || self.qwen4 => super::SPOKEN_LANGUAGES,
             _ => &[],
         }
     }
@@ -307,6 +310,27 @@ pub fn inventory(engine: Engine, settings: &AppSettings) -> Vec<TtsVoice> {
 mod tests {
     use super::*;
     use crate::inputs::Edit;
+    #[test]
+    fn qwen4_uses_native_defaults_and_keeps_the_reader_for_other_languages() {
+        let s = AppSettings {
+            tts_provider_type: "aliyun".into(),
+            aliyun_tts_model: aliyun::MODEL_QWEN_AUDIO_4.into(),
+            ..Default::default()
+        };
+        let voices = inventory(Engine::Aliyun, &s);
+        let policy = Policy::new(&s);
+        for (language, expected) in [
+            ("zh-CN", "suhuaining_v4"),
+            ("en", "Claire_v4"),
+            ("ja", "suhuaining_v4"),
+            ("yue", "suhuaining_v4"),
+        ] {
+            let choice = policy.resolve(ReadKind::Read, language, &voices, false);
+            assert_eq!(choice.issue, None);
+            assert_eq!(choice.id, expected);
+        }
+    }
+
     #[test]
     fn one_language_can_have_three_voices_and_clear_only_one() {
         let mut s = AppSettings {

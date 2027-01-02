@@ -231,15 +231,15 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
   - **[Flux TTS](https://developers.deepgram.com/docs/flux-tts/voices)** 提供 [356 个音色](assets/config/reading/deepgram_flux.json)。首次切换时使用普通话 Haoran，也可选台湾普通话 Yawen、粤语 Manlok 等。中文处于早期试用阶段，建议将数字、日期和缩写写成希望听到的读法。优先使用服务端调速，超出范围或步长的部分由本机调整。
 - **OpenAI** 使用 [Realtime API](https://developers.openai.com/api/docs/guides/text-to-speech) 生成 AI 合成语音。在「朗读」选择已有的 OpenAI 官方连接，或在「模型与服务」中添加连接。朗读、语音识别和大模型可以共用连接，也可分别绑定。默认使用 `gpt-realtime-2.1-mini` 和 `marin`，可切换到 `gpt-realtime-2.1`。支持 10 个音色、朗读风格、音量和本机 0.5–2 倍速。字幕显示当前播放的合成段。
 - **Google Gemini** 支持 [Gemini 3.8 Flash-Lite TTS 和 Flash TTS](https://aistudio.google.com/docs/speech-generation)，默认使用 Flash-Lite 和 Kore 音色。两款模型共用 30 个预置音色，可在「朗读风格」填写「语气平静，稍慢」等指令。朗读与语音识别可以共用「模型与服务」中的同一个 Gemini 连接，也可以分别选择不同的连接。只有共用连接时，修改或清除该连接的 API Key 才会同时影响两者。
-- **火山引擎豆包 Seed-TTS**（默认 3.0，可选 2.0。API Key 所在项目需开通所选模型，两代分别保存音色）、**阿里云百炼**（Qwen-Audio、Qwen3-TTS 方言音色、CosyVoice）、**小米 MiMo**、**DeepSeek**、**Microsoft Azure Speech**。
+- **火山引擎豆包 Seed-TTS**（默认 3.0，可选 2.0。API Key 所在项目需开通所选模型，两代分别保存音色）、**阿里云百炼**（Qwen-Audio 4、3.1、3.0，Qwen3-TTS 方言音色、CosyVoice）、**小米 MiMo**、**DeepSeek**、**Microsoft Azure Speech**。
 
 **本机变速。** Gemini、MiMo、DeepSeek 和 NeuTTS 支持 0.80–1.50 倍速，每次调整 0.05 倍。1.00 倍原样播放，其他倍率在本机变速并保留音调。每个引擎单独记住语速，试听、普通朗读、翻译朗读和概要朗读共用。Gemini 和 MiMo 的 MP3 导出保持原速，不接受 `--speed`。
 
-**字幕跟随播放进度。** Edge、Azure Speech、AssemblyAI、豆包 Seed-TTS 2.0 / 3.0、百炼 Qwen-Audio 3.0 / 3.1 和 CosyVoice v3 / v3.5 支持按时间戳显示当前句。macOS 选定具体音色后，字幕跟随系统回报的朗读位置。长句优先按短语切换。语种、音色或引擎不提供时间信息时，字幕显示当前合成段。
+**字幕跟随播放进度。** Edge、Azure Speech、AssemblyAI、豆包 Seed-TTS 2.0 / 3.0、百炼 Qwen-Audio 3.0 / 3.1 / 4 和 CosyVoice v3 / v3.5 支持按时间戳显示当前句。macOS 选定具体音色后，字幕跟随系统回报的朗读位置。长句优先按短语切换。语种、音色或引擎不提供时间信息时，字幕显示当前合成段。
 
 云端引擎均为流式合成，开始出声的时间因服务和网络而异，长文本分段合成。音色和支持的参数按引擎保存，可先试听；部分阿里云模型还支持用一句话描述朗读风格。
 
-Edge 无需密钥。保存朗读密钥后，可按区域查询 Azure 音色，或查询百炼 Qwen-Audio 和 CosyVoice 当前模型可用的复刻、设计音色。Azure 和百炼支持点 **ID** 分别手填普通朗读和翻译朗读音色。
+Edge 无需密钥。保存朗读密钥后，可按区域查询 Azure 音色，或查询百炼 Qwen-Audio 和 CosyVoice 当前模型可用的复刻、设计音色。使用 Azure 或支持自定义音色的百炼模型时，可在常用音色或译文音色列表末尾选择「自定义音色」，再输入音色 ID。
 
 这三家服务的音色列表在本地缓存 24 小时，切换引擎或重启后仍可复用。过期后再次打开时可先选用已有音色，列表会在后台更新。点刷新可立即重新查询。查询不会发送朗读文本。
 

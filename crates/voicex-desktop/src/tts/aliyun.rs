@@ -1,12 +1,8 @@
 //! Alibaba Cloud Model Studio (百炼) speech synthesis backend.
 //!
-//! Covers four model families behind one provider. Qwen3-TTS is its own
-//! service. Qwen-Audio-3.0-TTS and CosyVoice-v3 share the SpeechSynthesizer
-//! endpoint and the same request spelling — CosyVoice is the engine behind
-//! both, which is why their error messages say `[cosyvoice:]` — but the voice
-//! ids are not interchangeable. CosyVoice-v3.5-flash uses that same path and
-//! spelling, with no system preset voices: every request has to name a cloned
-//! or designed `voice_id` bound to this model, or the engine returns 418.
+//! Qwen3-TTS uses its own service. Qwen-Audio and CosyVoice share the
+//! SpeechSynthesizer endpoint, with separate voice IDs for each model.
+//! CosyVoice-v3.5-flash requires a cloned or designed voice.
 //! Over HTTP with server-sent events they all hand back the same thing in the
 //! same shape: base64 MP3 in `output.audio.data`, chunk after chunk, with a
 //! URL in the final frame that we discard. That similarity is what makes one
@@ -44,23 +40,24 @@ use super::{SpeechProgress, TtsBackend, TtsStatus};
 #[path = "aliyun/voices.rs"]
 mod voices;
 
-/// Region host. The workspace-scoped `{id}.cn-beijing.maas.aliyuncs.com` form
-/// is what the documentation now advertises, but the plain host still serves
-/// both models over both HTTP and WebSocket, so requiring a workspace id would
-/// be one more mandatory field for no gain. If the plain host is ever retired,
-/// `crate::asr::funasr_client::qwen_workspace_host` already builds the other.
+/// Beijing's public host also accepts Qwen-Audio 4 SSE with the bound Model Studio key.
 pub(super) const HOST: &str = "https://dashscope.aliyuncs.com";
 
 pub const MODEL_QWEN3: &str = "qwen3-tts-flash";
 pub const MODEL_QWEN_AUDIO: &str = "qwen-audio-3.0-tts-flash";
 pub const MODEL_QWEN_AUDIO_31: &str = "qwen-audio-3.1-tts-flash";
+pub const MODEL_QWEN_AUDIO_4: &str = "qwen-audio-4-tts";
 pub const MODEL_COSYVOICE: &str = "cosyvoice-v3-flash";
 pub const MODEL_COSYVOICE_V35: &str = "cosyvoice-v3.5-flash";
 
 pub fn supports_custom_voices(model: &str) -> bool {
     matches!(
         model,
-        MODEL_QWEN_AUDIO | MODEL_QWEN_AUDIO_31 | MODEL_COSYVOICE | MODEL_COSYVOICE_V35
+        MODEL_QWEN_AUDIO
+            | MODEL_QWEN_AUDIO_31
+            | MODEL_QWEN_AUDIO_4
+            | MODEL_COSYVOICE
+            | MODEL_COSYVOICE_V35
     )
 }
 
@@ -170,8 +167,8 @@ struct Synthesis<'a> {
     rate: f32,
     /// Already filtered by `accepts_instruction`; `None` sends no field.
     instruction: Option<&'a str>,
-    /// Ask for per-character timing; only a `timed_chunks` model is asked.
     language: &'static str,
+    /// Ask for per-character timing; only a `timed_chunks` model is asked.
     word_timestamps: bool,
 }
 
@@ -189,13 +186,16 @@ fn speech_synthesizer_body(model: &'static str, s: &Synthesis<'_>) -> Value {
     if let Some(instruction) = s.instruction {
         body["input"]["instruction"] = json!(instruction);
     }
+    if model == MODEL_QWEN_AUDIO_4 && s.language != "Auto" {
+        body["input"]["language_hints"] = json!([s.language]);
+    }
     if s.word_timestamps {
         body["input"]["word_timestamp_enabled"] = json!(true);
     }
     body
 }
 
-const SPECS: [ModelSpec; 5] = [
+const SPECS: [ModelSpec; 6] = [
     ModelSpec {
         id: MODEL_QWEN3,
         path: "/api/v1/services/aigc/multimodal-generation/generation",
@@ -261,6 +261,19 @@ const SPECS: [ModelSpec; 5] = [
         accepts_instruction: true,
         timed_chunks: true,
         voices: VoiceSource::Preset(&voices::QWEN_AUDIO_31),
+        build_body: speech_synthesizer_body,
+    },
+    ModelSpec {
+        id: MODEL_QWEN_AUDIO_4,
+        path: "/api/v1/services/audio/tts/SpeechSynthesizer",
+        sample_rates: &[48_000, 44_100, 24_000, 22_050, 16_000],
+        // Keep the existing Qwen-Audio request budget. The provider splits
+        // long text into sentences and timestamps them on one timeline.
+        max_chars: 9_000,
+        piece_chars: 9_000,
+        accepts_instruction: true,
+        timed_chunks: true,
+        voices: VoiceSource::Preset(&voices::QWEN_AUDIO_4),
         build_body: speech_synthesizer_body,
     },
     ModelSpec {
@@ -422,7 +435,7 @@ fn number_spacing_kept(chars: &[char]) -> Vec<usize> {
 }
 
 pub struct AliyunBackend {
-    pub(super) language: &'static str,
+    language: &'static str,
     config: AliyunConfig,
     reads: ReadSlot,
 }
@@ -434,6 +447,22 @@ impl AliyunBackend {
             language: "Auto",
             reads: ReadSlot::default(),
         }
+    }
+
+    pub(super) fn set_language(&mut self, code: &str) {
+        self.language = match self.spec().id {
+            MODEL_QWEN_AUDIO_4 if code == "yue" => "zh-yue",
+            MODEL_QWEN_AUDIO_4 => super::reading::SPOKEN_LANGUAGES
+                .iter()
+                .copied()
+                .find(|&c| c == code)
+                .unwrap_or("Auto"),
+            MODEL_QWEN3 => super::qwen_mlx::LANGUAGES
+                .iter()
+                .find(|v| v.code == code)
+                .map_or("Auto", |v| v.name),
+            _ => "Auto",
+        };
     }
 
     fn config(&self) -> Result<AliyunConfig, TtsError> {
@@ -602,7 +631,7 @@ pub async fn render(
 /// How a read is split into requests, and the caption size when the service
 /// times the captions itself.
 ///
-/// Keep the existing synthesis budgets. Only Qwen-Audio 3.1 has been
+/// Keep the existing synthesis budgets. Qwen-Audio 3.1 and 4 have been
 /// verified with long, multi-chunk requests and cumulative timings.
 fn piece_plan(
     spec: &ModelSpec,
@@ -619,7 +648,7 @@ fn piece_plan(
                 "loongmary" | "loongeva_v3.6" | "loongjohn"
             ) | (MODEL_COSYVOICE, "loongabby_v3")
         );
-    let limit = if spec.id == MODEL_QWEN_AUDIO_31 && timed {
+    let limit = if matches!(spec.id, MODEL_QWEN_AUDIO_31 | MODEL_QWEN_AUDIO_4) && timed {
         own_limit
     } else {
         piece_limit_for(caption_limit, own_limit)
@@ -1099,6 +1128,7 @@ mod tests {
             (MODEL_QWEN3, "aliyunTtsVoiceQwen3", false),
             (MODEL_QWEN_AUDIO, "aliyunTtsVoiceQwenAudio", true),
             (MODEL_QWEN_AUDIO_31, "aliyunTtsVoiceQwenAudio31", true),
+            (MODEL_QWEN_AUDIO_4, "aliyunTtsVoiceQwenAudio4", true),
             (MODEL_COSYVOICE, "aliyunTtsVoiceCosyVoice", false),
             (MODEL_COSYVOICE_V35, "aliyunTtsVoiceCosyVoiceV35", true),
         ];
@@ -1223,6 +1253,42 @@ mod tests {
     }
 
     #[test]
+    fn qwen4_uses_one_explicit_language_or_omits_the_hint_for_mixed_text() {
+        let mut backend = AliyunBackend::new(AliyunConfig {
+            api_key: String::new(),
+            model: MODEL_QWEN_AUDIO_4.into(),
+            instruction: DEFAULT_INSTRUCTION.into(),
+        });
+        let body = |backend: &AliyunBackend| {
+            let spec = backend.spec();
+            (spec.build_body)(
+                spec.id,
+                &Synthesis {
+                    language: backend.language,
+                    text: "测试 VoiceX。",
+                    voice: spec.default_voice().unwrap(),
+                    sample_rate: 48_000,
+                    rate: 1.25,
+                    instruction: Some(DEFAULT_INSTRUCTION),
+                    word_timestamps: true,
+                },
+            )
+        };
+        let auto = body(&backend);
+        assert_eq!(auto["model"], "qwen-audio-4-tts");
+        let input = &auto["input"];
+        assert_eq!(input["voice"], "suhuaining_v4");
+        assert_eq!(input["rate"], 1.25);
+        assert_eq!(input["instruction"], DEFAULT_INSTRUCTION);
+        assert_eq!(input["word_timestamp_enabled"], true);
+        assert!(input.get("language_hints").is_none());
+        for (language, expected) in [("zh", "zh"), ("en", "en"), ("yue", "zh-yue")] {
+            backend.set_language(language);
+            assert_eq!(body(&backend)["input"]["language_hints"], json!([expected]));
+        }
+    }
+
+    #[test]
     fn the_instruction_reaches_only_the_models_that_accept_it() {
         // CosyVoice v3's system voices answer free text with an engine error
         // (428), which would fail every read for a setting the user may have
@@ -1231,6 +1297,7 @@ mod tests {
             (MODEL_QWEN3, false),
             (MODEL_QWEN_AUDIO, true),
             (MODEL_QWEN_AUDIO_31, true),
+            (MODEL_QWEN_AUDIO_4, true),
             (MODEL_COSYVOICE, false),
             (MODEL_COSYVOICE_V35, true),
         ] {
@@ -1329,6 +1396,7 @@ mod tests {
             vec![
                 MODEL_QWEN_AUDIO,
                 MODEL_QWEN_AUDIO_31,
+                MODEL_QWEN_AUDIO_4,
                 MODEL_COSYVOICE,
                 MODEL_COSYVOICE_V35
             ]
@@ -1358,6 +1426,7 @@ mod tests {
         let plan = |model, captions| piece_plan(spec_for(model), "", captions);
         assert_eq!(plan(MODEL_QWEN_AUDIO_31, Some(120)), (9_000, Some(120)));
         assert_eq!(plan(MODEL_QWEN_AUDIO_31, None), (9_000, None));
+        assert_eq!(plan(MODEL_QWEN_AUDIO_4, Some(120)), (9_000, Some(120)));
         // Every other model is split into caption-sized requests as before.
         for model in [MODEL_QWEN_AUDIO, MODEL_COSYVOICE, MODEL_COSYVOICE_V35] {
             assert_eq!(plan(model, Some(120)), (120, Some(120)));
@@ -1622,6 +1691,17 @@ mod tests {
         assert!(listed.iter().any(|voice| voice.id == "anxiaolan_v3.1"));
         assert!(listed.iter().all(|voice| voice.id.ends_with("_v3.1")));
         assert!(!listed.iter().any(|voice| voice.id == "longanfengyue"));
+
+        let listed = voices(MODEL_QWEN_AUDIO_4);
+        assert!(listed.iter().all(|v| v.id.ends_with("_v4")));
+        assert_eq!(
+            listed
+                .iter()
+                .map(|v| &v.id)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            33
+        );
 
         let listed = voices(MODEL_COSYVOICE);
         assert!(listed.iter().any(|voice| voice.id == "longanyang"));

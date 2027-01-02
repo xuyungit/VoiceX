@@ -518,7 +518,8 @@ impl Shell {
                 }
                 let read = &self.inputs.settings.as_ref().unwrap().read;
                 let resume = self.services.resume_voice.take();
-                self.speech_form
+                let form = self
+                    .speech_form
                     .get_or_insert_with(|| super::reading::Form::for_engine(read, resume, w, cx));
                 if self.services.reading_tab.needs_voices()
                     && let Some(engine) = read.engine
@@ -527,10 +528,9 @@ impl Shell {
                         super::voices::Pickers::new(
                             engine,
                             read,
-                            self.inputs.voices.as_deref().unwrap_or_default(),
-                            &self.inputs.voice_language,
-                            self.inputs.show_all_voices,
-                            &self.inputs.summary_voice_language,
+                            &self.inputs,
+                            form.manual_voices(),
+                            w,
                             cx,
                         )
                     });

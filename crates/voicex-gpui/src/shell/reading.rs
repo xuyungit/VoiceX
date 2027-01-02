@@ -46,6 +46,7 @@ fn aliyun_model_label(id: &str) -> String {
         aliyun::MODEL_QWEN3 => "Qwen3-TTS Flash",
         aliyun::MODEL_QWEN_AUDIO => "Qwen-Audio 3.0 TTS Flash",
         aliyun::MODEL_QWEN_AUDIO_31 => tr("Qwen-Audio 3.1 TTS Flash（推荐）"),
+        aliyun::MODEL_QWEN_AUDIO_4 => "Qwen-Audio 4 TTS",
         aliyun::MODEL_COSYVOICE => "CosyVoice v3 Flash",
         aliyun::MODEL_COSYVOICE_V35 => tr("CosyVoice v3.5 Flash（需专属音色）"),
         _ => id,
@@ -113,18 +114,7 @@ impl Form {
             && (read.engine == Some(Engine::Azure)
                 || (read.engine == Some(Engine::Aliyun)
                     && aliyun::supports_custom_voices(&read.aliyun))))
-        .then(|| {
-            [
-                input(
-                    read.plan.request.voice.as_deref().unwrap_or_default(),
-                    tr("输入音色 ID"),
-                ),
-                input(
-                    read.voice_override.as_deref().unwrap_or_default(),
-                    tr("跟随声音设置"),
-                ),
-            ]
-        });
+        .then(|| std::array::from_fn(|_| input("", tr("输入音色 ID"))));
         let mut editor = |text: &String| {
             cx.new(|cx| {
                 TextareaState::new(w, cx)
@@ -195,6 +185,9 @@ impl Form {
             self.switch_after_save = switch;
         }
     }
+    pub(super) fn manual_voices(&self) -> Option<[bool; 2]> {
+        self.custom.as_ref().map(|_| self.manual)
+    }
     fn fields(&self) -> impl Iterator<Item = &Entity<InputState>> {
         self.instruction.iter().chain(self.custom.iter().flatten())
     }
@@ -216,6 +209,7 @@ impl Form {
                     .as_ref()
                     .filter(|_| self.manual[i])
                     .map(|v| value(&v[i]))
+                    .filter(|id| !id.is_empty())
             }),
         }
     }
@@ -339,24 +333,39 @@ impl Form {
 }
 
 impl Shell {
-    fn toggle_voice_id(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
-        self.flush_form(cx);
+    pub(super) fn set_manual_voice(
+        &mut self,
+        index: usize,
+        manual: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(form) = self.speech_form.as_mut() else {
             return;
         };
         let Some(fields) = &form.custom else { return };
-        if !form.manual[index] {
+        if form.manual[index] == manual {
+            return;
+        }
+        form.manual[index] = manual;
+        if manual {
             let read = &self.inputs.settings.as_ref().unwrap().read;
-            let id = if index == 0 {
+            let current = if index == 0 {
                 &read.plan.request.voice
             } else {
                 &read.voice_override
             };
+            // Start blank for a preset, but keep a previously entered ID editable.
+            let id = current
+                .as_deref()
+                .filter(|id| !self.inputs.voices.iter().flatten().any(|v| v.id == *id))
+                .unwrap_or_default();
             fields[index].update(cx, |f, cx| {
-                f.set_value(id.clone().unwrap_or_default(), w, cx)
+                f.set_value(id.to_owned(), w, cx);
+                f.focus(w, cx);
             });
         }
-        form.manual[index] = !form.manual[index];
+        self.voice_pickers = None;
         cx.notify();
     }
 
@@ -1012,53 +1021,34 @@ impl Shell {
         let say = read.engine.is_some_and(|e| e.id() == "system") && plan.request.voice.is_none();
         let waiting = pane.loading.is_some() && pane.voices.is_none();
         let pickers = self.voice_pickers.as_ref();
-        let voice = |translation: bool| {
+        let voice = |translation: bool, action: Button| {
             let index = translation as usize;
-            let manual = form.manual[index];
-            let custom = form.custom.as_ref();
-            let row = div()
-                .flex()
-                .w(px(inputs::FIELD_WIDTH))
-                .items_center()
-                .gap_1();
-            let row = if manual && let Some(fields) = custom {
-                row.child(
-                    div().flex_1().min_w_0().child(
-                        inputs::input(&fields[index])
-                            .id(if translation {
-                                "translated-voice-id"
-                            } else {
-                                "reading-voice-id"
-                            })
-                            .disabled(locked),
-                    ),
-                )
-            } else if let Some(pickers) = pickers {
-                row.child(pickers.voice(translation, locked || waiting, cx))
+            let mut row = div().flex().items_center().gap_1();
+            if let Some(pickers) = pickers {
+                row = row.child(pickers.voice(translation, locked || waiting, cx));
             } else {
-                row.child(hint(cx, tr("请选择朗读引擎")))
-            };
-            row.when(custom.is_some(), |row| {
-                let toggle = Button::new(if translation {
-                    "translated-voice-mode"
-                } else {
-                    "reading-voice-mode"
-                })
-                .small()
-                .ghost()
-                .disabled(locked)
-                .accessibility_label(if manual {
-                    tr("选择音色")
-                } else {
-                    tr("输入音色 ID")
-                })
-                .on_click(cx.listener(move |s, _, w, cx| s.toggle_voice_id(index, w, cx)));
-                row.child(if manual {
-                    toggle.child(dropdown::caret(cx)).tooltip(tr("选择音色"))
-                } else {
-                    toggle.label("ID").tooltip(tr("输入音色 ID"))
-                })
-            })
+                row = row.child(hint(cx, tr("请选择朗读引擎")));
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .w(px(inputs::FIELD_WIDTH))
+                .child(row.child(action))
+                .when_some(
+                    form.custom.as_ref().filter(|_| form.manual[index]),
+                    |d, fields| {
+                        d.child(
+                            inputs::input(&fields[index])
+                                .id(if translation {
+                                    "translated-voice-id"
+                                } else {
+                                    "reading-voice-id"
+                                })
+                                .disabled(locked),
+                        )
+                    },
+                )
         };
         let option = |id: &'static str,
                       text: &'static str,
@@ -1201,13 +1191,13 @@ impl Shell {
                                 cx,
                                 tr("常用音色"),
                                 if account_voices {
-                                    tr("保存密钥后可选择当前模型的专属音色，也可以手填 ID。")
+                                    tr("保存密钥后可选择当前模型的专属音色，也可选择「自定义音色」输入 ID。")
                                 } else {
                                     tr("可以按语言、名称或 ID 搜索。更换音色后在下一次朗读时生效。")
                                 },
                                 true,
                             )
-                            .child(voice(false).child(refresh)),
+                            .child(voice(false, refresh)),
                         )
                         .when(waiting, |d| d.child(hint(cx, tr("正在加载音色列表…"))))
                         .when(
@@ -1222,7 +1212,7 @@ impl Shell {
                                     if missing_key {
                                         tr("保存密钥后可查询在线音色。")
                                     } else {
-                                        tr("当前模型没有可用的专属音色，可点 ID 手动填写。")
+                                        tr("当前模型没有可用的专属音色，可选择「自定义音色」输入 ID。")
                                     },
                                 ))
                             },
@@ -1715,22 +1705,21 @@ impl Shell {
                         tr("只用于当前译文语言，切换回来会恢复。"),
                         true,
                     )
-                    .child(
-                        voice(true).child(
-                            self.sample_button(
-                                "sample-translation".into(),
-                                ReadKind::Translate,
-                                &read.target,
-                                locked
-                                    || missing.is_some()
-                                    || pickers
-                                        .and_then(|p| p.warning)
-                                        .and_then(Issue::blocked_label)
-                                        .is_some(),
-                                cx,
-                            ),
+                    .child(voice(
+                        true,
+                        self.sample_button(
+                            "sample-translation".into(),
+                            ReadKind::Translate,
+                            &read.target,
+                            locked
+                                || missing.is_some()
+                                || pickers
+                                    .and_then(|p| p.warning)
+                                    .and_then(Issue::blocked_label)
+                                    .is_some(),
+                            cx,
                         ),
-                    ),
+                    )),
                 )
                 .children(missing)
                 .when_some(pickers.and_then(|p| p.warning), |d, issue| {

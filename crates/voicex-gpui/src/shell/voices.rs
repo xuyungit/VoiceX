@@ -65,7 +65,8 @@ pub(super) fn language(code: &str) -> (&str, &str, usize) {
 
 #[derive(Clone)]
 struct Choice {
-    id: String,
+    // None opens the ID editor. An empty string is a real choice (follow defaults).
+    id: Option<String>,
     label: SharedString,
     search: SharedString,
     order: (usize, usize),
@@ -74,7 +75,7 @@ impl Choice {
     fn new(id: &str, label: &str, extra: &str) -> Self {
         Self {
             order: (0, 0),
-            id: id.to_owned(),
+            id: Some(id.to_owned()),
             label: label.to_owned().into(),
             search: format!("{id} {label} {extra}").to_lowercase().into(),
         }
@@ -385,7 +386,7 @@ struct Open {
     _menu: dropdown::OpenMenu,
     _blur: gpui::Subscription,
 }
-impl gpui::EventEmitter<String> for Picker {}
+impl gpui::EventEmitter<Option<String>> for Picker {}
 impl Picker {
     fn close(&mut self, cx: &mut Context<Self>) {
         if self.open.take().is_some() {
@@ -519,12 +520,31 @@ enum Field {
     Scoped(ReadKind, String),
 }
 fn picker(
-    items: Vec<Choice>,
+    mut items: Vec<Choice>,
     selected: &str,
     field: Field,
+    manual: Option<[bool; 2]>,
+    w: &mut Window,
     cx: &mut Context<Shell>,
 ) -> Entity<Picker> {
-    let selected = items.iter().position(|item| item.id == selected);
+    let editor = match field {
+        Field::Voice(_) => Some(0),
+        Field::Scoped(ReadKind::Translate, _) => Some(1),
+        _ => None,
+    }
+    .and_then(|index| manual.map(|active| (index, active[index])));
+    let mut selected = items
+        .iter()
+        .position(|item| item.id.as_deref() == Some(selected));
+    if let Some((_, active)) = editor {
+        if active {
+            selected = Some(items.len());
+        }
+        items.push(Choice {
+            id: None,
+            ..Choice::new("", tr("自定义音色"), "ID custom")
+        });
+    }
     let state = cx.new(|cx| Picker {
         items: items.into(),
         selected,
@@ -533,7 +553,11 @@ fn picker(
         open: None,
     });
     cx.observe(&state, |_, _, cx| cx.notify()).detach();
-    cx.subscribe(&state, move |s, _, id: &String, cx| {
+    cx.subscribe_in(&state, w, move |s, _, choice: &Option<String>, w, cx| {
+        if let Some((index, _)) = editor {
+            s.set_manual_voice(index, choice.is_none(), w, cx);
+        }
+        let Some(id) = choice else { return };
         let edit = match &field {
             Field::Language => {
                 s.inputs.voice_language = id.clone();
@@ -553,12 +577,17 @@ impl Pickers {
     pub fn new(
         engine: Engine,
         read: &Preferences,
-        voices: &[TtsVoice],
-        filter: &str,
-        show_all: bool,
-        summary_language: &str,
+        panel: &crate::inputs::Panel,
+        manual: Option<[bool; 2]>,
+        w: &mut Window,
         cx: &mut Context<Shell>,
     ) -> Self {
+        let voices = panel.voices.as_deref().unwrap_or_default();
+        let filter = panel.voice_language.as_str();
+        let show_all = panel.show_all_voices;
+        let summary_language = panel.summary_voice_language.as_str();
+        let mut picker =
+            |items, selected: &str, field| picker(items, selected, field, manual, w, cx);
         let id = read.plan.request.voice.as_deref().unwrap_or_default();
         let translated = read.voice_override.as_deref().unwrap_or_default();
         let policy = &read.policy;
@@ -601,7 +630,6 @@ impl Pickers {
                 .selected(ReadKind::Summary, speech_language(&summary_locale))
                 .unwrap_or_default(),
             Field::Scoped(ReadKind::Summary, summary_locale.clone()),
-            cx,
         );
         let mut common = Vec::new();
         for l in [
@@ -632,7 +660,6 @@ impl Pickers {
                     items,
                     policy.selected(ReadKind::Read, code).unwrap_or_default(),
                     Field::Scoped(ReadKind::Read, code.into()),
-                    cx,
                 );
                 languages_by_code.push((code.to_owned(), state));
             }
@@ -649,13 +676,12 @@ impl Pickers {
                 Engine::Edge | Engine::Azure | Engine::Volcengine | Engine::Deepgram
             ) || opts.languages.len() > 2,
             common,
-            languages: picker(opts.languages, filter, Field::Language, cx),
-            normal: picker(opts.normal, id, Field::Voice(engine), cx),
+            languages: picker(opts.languages, filter, Field::Language),
+            normal: picker(opts.normal, id, Field::Voice(engine)),
             translated: picker(
                 opts.translated,
                 translated,
                 Field::Scoped(ReadKind::Translate, read.target.clone()),
-                cx,
             ),
             summary,
             summary_locale,
@@ -805,7 +831,7 @@ mod tests {
             "",
         );
         assert!(o.normal[0].matches("粤语 Manlok"));
-        assert_eq!(o.translated[1].id, "flux-manlok-zh");
+        assert_eq!(o.translated[1].id.as_deref(), Some("flux-manlok-zh"));
         assert!(o.warning.is_none());
     }
 
@@ -842,7 +868,7 @@ mod tests {
             language: String::new(),
         };
         let opts = options(&[voice], Engine::Aliyun, false, "", "ja", "saved-id", "");
-        assert_eq!(opts.normal[0].id, "saved-id");
+        assert_eq!(opts.normal[0].id.as_deref(), Some("saved-id"));
         assert!(opts.normal[1].matches("news"));
         assert_eq!(opts.translated[1].id, opts.normal[1].id);
         assert!(opts.warning.is_some());
@@ -862,8 +888,8 @@ mod tests {
                 id,
             );
             assert_eq!(o.translated.len(), 4);
-            assert!(o.translated[0].id.is_empty());
-            assert_eq!(o.translated[1].id, id);
+            assert_eq!(o.translated[0].id.as_deref(), Some(""));
+            assert_eq!(o.translated[1].id.as_deref(), Some(id));
             assert!(o.warning.is_some());
         }
         let o = options(
@@ -875,7 +901,7 @@ mod tests {
             "",
             "en-US-JennyNeural",
         );
-        assert!(!o.normal[0].id.is_empty());
+        assert!(o.normal[0].id.as_deref().is_some_and(|id| !id.is_empty()));
         assert!(o.warning.is_none());
         assert_eq!(o.translated.len(), 3);
     }
