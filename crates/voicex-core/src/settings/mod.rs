@@ -12,13 +12,25 @@ use std::{
     collections::{BTreeMap, HashSet},
     sync::LazyLock,
 };
-pub(crate) static DEFAULT_PROMPTS: LazyLock<BTreeMap<String, BTreeMap<String, String>>> =
-    LazyLock::new(|| {
-        serde_json::from_str(include_str!(
-            "../../../../assets/config/llm/default_prompts.json"
-        ))
-        .expect("bundled prompts")
-    });
+
+type PromptTemplates = BTreeMap<String, BTreeMap<String, String>>;
+pub(crate) static DEFAULT_PROMPTS: LazyLock<PromptTemplates> = LazyLock::new(|| {
+    let mut prompts: PromptTemplates = serde_json::from_str(include_str!(
+        "../../../../assets/config/llm/default_prompts.json"
+    ))
+    .expect("bundled prompts");
+    // Expand once so editing, reset, sync and reading all see the same complete defaults.
+    let format = prompts
+        .remove("ttsSpokenFormat")
+        .expect("spoken formatting rules");
+    for key in ["ttsPreprocess", "ttsTranslate"] {
+        for (lang, prompt) in prompts.get_mut(key).expect("reading prompt") {
+            prompt.push_str("\n\n");
+            prompt.push_str(&format[lang]);
+        }
+    }
+    prompts
+});
 
 pub fn is_builtin_prompt(key: &str, value: &str) -> bool {
     value.trim().is_empty()
@@ -314,22 +326,44 @@ pub fn migrate_reading_voices(value: &mut serde_json::Value) -> bool {
         value["ttsVoicePreferences"] = serde_json::json!({});
         changed = true;
     }
-    // Upgrade only the two previous built-ins. Preserve even one-character edits.
-    if let Some(prompt) = value.get_mut("ttsPreprocessPromptTemplate")
-        && let Some(text) = prompt.as_str()
-        && !is_builtin_prompt("ttsPreprocess", text)
-    {
+    // Match historical built-ins byte for byte. Even a one-character edit is custom.
+    for (key, field) in [
+        ("ttsPreprocess", "ttsPreprocessPromptTemplate"),
+        ("ttsTranslate", "ttsTranslatePromptTemplate"),
+    ] {
         use sha2::{Digest, Sha256};
-        let old = format!("{:x}", Sha256::digest(text.as_bytes()));
-        let lang = match old.as_str() {
-            "e67a180eedc3fe0ddb71c2adbc6a82bf175527e5c317990903a2e680374e3d00" => Some("zh"),
-            "3aec09e62e99d3ebdc412067742c303d6c5a658a31b331b26fe4c6c9f45e7ba5" => Some("en"),
-            _ => None,
+        let Some(text) = value.get(field).and_then(|v| v.as_str()) else {
+            continue;
         };
-        if let Some(lang) = lang {
-            *prompt = DEFAULT_PROMPTS["ttsPreprocess"][lang].clone().into();
-            changed = true;
+        if is_builtin_prompt(key, text) {
+            continue;
         }
+        let old = format!("{:x}", Sha256::digest(text.as_bytes()));
+        let lang = match (key, old.as_str()) {
+            (
+                "ttsPreprocess",
+                "e67a180eedc3fe0ddb71c2adbc6a82bf175527e5c317990903a2e680374e3d00"
+                | "be9f73ec0c956ead4e65939f4e22c460870d55bc7e2ec44bc639cb23494379a5",
+            ) => "zh",
+            (
+                "ttsPreprocess",
+                "3aec09e62e99d3ebdc412067742c303d6c5a658a31b331b26fe4c6c9f45e7ba5"
+                | "64bc0e125e6e02310757689bca6a68d6cf471ceb8699185eceebcaa3133d8e60",
+            ) => "en",
+            (
+                "ttsTranslate",
+                "8bc44453a3ff6fe03764e2656ff98b55ba4fc608083e129b5d7c0113b7a85691"
+                | "2ce50875d3fca0b3148e2972342d7a85db1bb0391cf988d17d2c30029c765bb1",
+            ) => "zh",
+            (
+                "ttsTranslate",
+                "ff7b85f33dd2ef9866caf380957b5e866dc63b1766dd2cdb9923b82ed41a9ed6"
+                | "94eeb02080f9b83dfa026854a70a0bf06b11f5d2e368b689dd47ddbf8b880703",
+            ) => "en",
+            _ => continue,
+        };
+        value[field] = DEFAULT_PROMPTS[key][lang].clone().into();
+        changed = true;
     }
     changed
 }

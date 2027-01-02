@@ -8,12 +8,6 @@
 //! the dictionary, recent history and a "原文：" prefix, none of which belongs
 //! in front of a document the user selected.
 
-/// The settings UI resets to the same bundled prompts.
-pub const DEFAULT_TRANSLATE_PROMPT_ZH: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/ttsTranslate.zh.txt"));
-pub const DEFAULT_PREPROCESS_PROMPT_ZH: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/ttsPreprocess.zh.txt"));
-
 include!("reading_llm.rs");
 
 #[cfg(test)]
@@ -111,32 +105,39 @@ mod tests {
     }
 
     #[test]
-    fn the_default_prompts_carry_both_placeholders_or_none() {
-        assert!(DEFAULT_TRANSLATE_PROMPT_ZH.contains(SOURCE_PLACEHOLDER));
-        assert!(DEFAULT_TRANSLATE_PROMPT_ZH.contains(TARGET_PLACEHOLDER));
-        assert!(!DEFAULT_PREPROCESS_PROMPT_ZH.contains(SOURCE_PLACEHOLDER));
-        assert!(!DEFAULT_PREPROCESS_PROMPT_ZH.contains(TARGET_PLACEHOLDER));
+    fn reading_defaults_share_spoken_formatting_and_only_translate_needs_languages() {
+        use voicex_core::settings::{AppSettings, default_prompt};
+        for locale in ["zh-CN", "en-US"] {
+            let mut settings = AppSettings {
+                ui_language: locale.into(),
+                ..Default::default()
+            };
+            settings.localize_default_prompts();
+            let read = default_prompt("ttsPreprocess", locale);
+            let translate = default_prompt("ttsTranslate", locale);
+            assert_eq!(settings.tts_preprocess_prompt_template, read);
+            assert_eq!(settings.tts_translate_prompt_template, translate);
+            let (_, rules) = read.split_once("\n\n").unwrap();
+            assert!(!rules.trim().is_empty());
+            assert_eq!(translate.split_once("\n\n").unwrap().1, rules);
+            for placeholder in [SOURCE_PLACEHOLDER, TARGET_PLACEHOLDER] {
+                assert!(!read.contains(placeholder));
+                assert_eq!(translate.matches(placeholder).count(), 1);
+            }
+        }
     }
 
     #[test]
     fn fresh_settings_match_the_bundled_reset_prompts() {
-        let defaults: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../assets/config/llm/default_prompts.json"
-        ))
-        .unwrap();
-        let settings = voicex_core::settings::AppSettings::default();
-        assert_eq!(defaults["assistant"]["zh"], settings.llm_prompt_template);
+        use voicex_core::settings::{AppSettings, default_prompt};
+        let settings = AppSettings::default();
         assert_eq!(
-            defaults["translation"]["zh"],
+            default_prompt("assistant", "zh-CN"),
+            settings.llm_prompt_template
+        );
+        assert_eq!(
+            default_prompt("translation", "zh-CN"),
             settings.translation_prompt_template
-        );
-        assert_eq!(
-            defaults["ttsTranslate"]["zh"],
-            settings.tts_translate_prompt_template
-        );
-        assert_eq!(
-            defaults["ttsPreprocess"]["zh"],
-            settings.tts_preprocess_prompt_template
         );
     }
 

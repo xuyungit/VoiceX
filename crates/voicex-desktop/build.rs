@@ -40,17 +40,4 @@ fn main() {
             fs::write(&path, stripped).unwrap();
         }
     }
-
-    // Preserve the Rust &str constants without parsing JSON on settings reads.
-    println!("cargo:rerun-if-changed=../../assets/config/llm/default_prompts.json");
-    let prompts: serde_json::Value =
-        serde_json::from_str(include_str!("../../assets/config/llm/default_prompts.json"))
-            .expect("invalid default_prompts.json");
-    for key in ["ttsTranslate", "ttsPreprocess"] {
-        let text = prompts[key]["zh"]
-            .as_str()
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| panic!("missing default prompt {key}.zh"));
-        fs::write(out_dir.join(format!("{key}.zh.txt")), text).unwrap();
-    }
 }

@@ -5,16 +5,21 @@ use crate::llm::{
 };
 
 #[test]
-fn reading_upgrade_preserves_custom_cleanup_and_existing_language_choices() {
+fn reading_upgrade_preserves_custom_prompts_and_existing_language_choices() {
     let mut raw = serde_json::json!({
         "ttsTranslateTargetLanguage": "ja",
-        "ttsPreprocessPromptTemplate": "Keep all the filenames."
+        "ttsPreprocessPromptTemplate": "Keep all the filenames.",
+        "ttsTranslatePromptTemplate": "Translate all the filenames."
     });
     assert!(migrate_reading_voices(&mut raw));
     assert_eq!(raw["ttsLegacyVoiceTarget"], "ja");
     assert_eq!(
         raw["ttsPreprocessPromptTemplate"],
         "Keep all the filenames."
+    );
+    assert_eq!(
+        raw["ttsTranslatePromptTemplate"],
+        "Translate all the filenames."
     );
     raw["ttsVoicePreferences"]["edge"] = serde_json::json!({"automatic": true});
     let saved = raw.clone();
