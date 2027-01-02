@@ -184,11 +184,13 @@ Under **Reading → Voice**, choose a speech engine and voice and turn on **Capt
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/reading-settings-dark.png" />
-    <img src="assets/screenshots/en/reading-settings.png" alt="Voice tab with speech engine, voice, speed, pitch, volume, preview and captions" width="900" />
+    <img src="assets/screenshots/en/reading-settings.png" alt="Voice settings with the same voice reading Chinese at 1.30× and English at 1.00×" width="900" />
   </picture>
 </p>
 
-All three reading modes share voice settings. Each model has a default speed. Select the speed next to a voice to adjust it and hear a preview. A multilingual voice can read Chinese at 1.30× and English at 1.00×. Translations and summaries use the speed for the spoken language. Blue values indicate custom speeds. Expand **Custom speeds** on the **Voice** tab to review or remove them.
+Under **Reading → Voice**, choose a single voice or match voices to the spoken language. Plain reading keeps the source language. Translations and summaries follow these settings by default. You can also choose a voice for each target language on the corresponding tab. Each speech model remembers its own choices.
+
+Each model has a default speed. Select the speed next to a voice to adjust it and hear a preview. A multilingual voice can read Chinese at 1.30× and English at 1.00×. Translations and summaries use the speed for the spoken language. Blue values indicate custom speeds. Expand **Custom speeds** on the **Voice** tab to review or remove them.
 
 VoiceX remembers volume per engine. If older connections have different speeds, models without a custom default keep those values. You can choose **Unify legacy speeds** and restore the original values later.
 
@@ -215,7 +217,7 @@ Under **Reading → Translate**, choose the target language and voice, and decid
 | **What is read** | The selected text, read directly where possible; otherwise VoiceX simulates a copy and restores your clipboard afterwards (the "compatibility mode" Safari and VS Code need). Password fields and content a password manager hides are never read |
 | **Captions** | On by default. Captions appear in up to two lines above the Dock or taskbar. The font shrinks only when needed to show the full text. The default macOS voice shows the compact HUD. Choose a specific system voice for sentence captions |
 | **Translate and read** | Optional voices per target language. A failed translation is reported on the HUD and **never falls back to reading the untranslated text**. Source and translation are kept in local history by default (no audio, not synced), and the translation can also be copied to the clipboard |
-| **Length limit** | Set each mode’s input limit under **Reading length**. Choose unlimited or 4K–128K characters (spaces and line breaks count; 1K = 1000 characters). The defaults are unlimited for plain reading, 16K for translation and 32K for summaries. Text over the limit is reported on the HUD rather than truncated; tidy-before-reading uses the plain-reading limit |
+| **Length limit** | Set the input limit on each reading tab. Choose unlimited or 4K–128K characters (spaces and line breaks count; 1K = 1000 characters). The defaults are unlimited for plain reading, 16K for translation and 32K for summaries. Text over the limit is reported on the HUD rather than truncated; tidy-before-reading uses the plain-reading limit |
 | **Tidy before reading** (optional) | An LLM strips Markdown, HTML markup, and links first so only the prose is read; tables copied from web pages are read as sentences. If tidying fails, the original is read |
 | **Yields to dictation** | Starting dictation stops reading, so the microphone never records the speech |
 
@@ -288,6 +290,8 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts gemini --tts-model g
 # Translate to English with the configured reading LLM and save the prepared text
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save-text notes.en.txt -o notes.en.mp3
 ```
+
+Exports use the desktop app’s voice and speed settings for the source language. With `--translate`, VoiceX uses the target language and gives priority to its translation voice. Use `--voice` or `--speed` to override either setting for one export. Gemini and MiMo adjust speed only during playback, so their MP3 exports do not support `--speed`.
 
 The output defaults to the input filename plus `.mp3` (such as `notes.md.mp3`); see `--help` for all options. If the desktop app uses the system voice, export uses Edge instead. For DeepSeek, NeuTTS and local Qwen3-TTS, select a different engine with `--tts` to export MP3. The target file is replaced only after synthesis succeeds, so a failed export keeps any existing file.
 
