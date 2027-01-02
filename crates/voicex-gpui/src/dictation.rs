@@ -1274,7 +1274,7 @@ mod tests {
             Edit::Detail(Detail::Detailed),
             Edit::TranslateHistory(false),
             Edit::TranslateCopy(true),
-            Edit::Rate(Engine::Edge, 0.75),
+            Edit::Rate(Engine::Edge.id().into(), 150),
             Edit::ReadClipboard(false),
             Edit::Captions(false),
             Edit::Hotkey(Shortcut::Dictation.assign(), Some(chord.clone())),

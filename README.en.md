@@ -188,7 +188,9 @@ Under **Reading → Voice**, choose a speech engine and voice and turn on **Capt
   </picture>
 </p>
 
-All three modes share a voice configuration. VoiceX remembers speed and volume for each engine. If existing connections have different speeds, VoiceX keeps them until you choose **Use current speed for all**. You can restore the original speeds later.
+All three reading modes share voice settings. Each model has a default speed. Select the speed next to a voice to adjust it and hear a preview. A multilingual voice can read Chinese at 1.30× and English at 1.00×. Translations and summaries use the speed for the spoken language. Blue values indicate custom speeds. Expand **Custom speeds** on the **Voice** tab to review or remove them.
+
+VoiceX remembers volume per engine. If older connections have different speeds, models without a custom default keep those values. You can choose **Unify legacy speeds** and restore the original values later.
 
 Under **Reading → Read**, set the shortcut and text limit. Optional cleanup applies only to plain reading. Turning it off keeps your model and prompt. Use **Voice settings** to adjust the shared voice, then return to this tab.
 
@@ -233,7 +235,7 @@ Under **Reading → Translate**, choose the target language and voice, and decid
 - **Google Gemini** supports [Gemini 3.8 Flash-Lite TTS and Flash TTS](https://aistudio.google.com/docs/speech-generation). The defaults are Flash-Lite and the Kore voice. Both models share 30 preset voices. Use **Reading style** to describe the delivery, such as “calm and slightly slower”. Reading and speech recognition can use the same Gemini connection from **Models & Services** or separate connections. Changing or clearing a connection’s API key affects both features only when they share that connection.
 - **Volcengine Doubao Seed-TTS** (3.0 by default, with 2.0 also available. Enable the selected model in the API key’s project. Each version remembers its own voices), **Alibaba Cloud Model Studio** (Qwen-Audio 4, 3.1 and 3.0, Qwen3-TTS dialect voices, CosyVoice), **Xiaomi MiMo**, **DeepSeek**, **Microsoft Azure Speech**.
 
-**Local playback speed.** Gemini, MiMo, DeepSeek and NeuTTS support 0.80× to 1.50× in steps of 0.05×. At 1.00×, VoiceX plays the original audio. At other speeds, it preserves pitch while adjusting playback locally. Each engine remembers one speed for previews, reading, translations and summaries. Gemini and MiMo MP3 exports keep the original speed and do not accept `--speed`.
+**Local playback speed.** Gemini, MiMo, DeepSeek and NeuTTS support 0.80× to 1.50× in steps of 0.05×. At 1.00×, VoiceX plays the original audio. At other speeds, it preserves pitch while adjusting playback locally. Previews and all three reading modes use the same playback controls. Gemini and MiMo MP3 exports keep the original speed and do not accept `--speed`.
 
 **Captions follow playback.** Edge, Azure Speech, AssemblyAI, Doubao Seed-TTS 2.0 and 3.0, Qwen-Audio 3.0, 3.1 and 4, and CosyVoice v3 and v3.5 use timestamps to show the current sentence. A specific macOS voice reports the current text range directly. Long sentences can appear a phrase at a time. When a language, voice or engine provides no timing data, captions show the current audio segment.
 

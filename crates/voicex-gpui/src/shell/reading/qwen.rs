@@ -136,22 +136,33 @@ impl Shell {
                     tr("括号内为音色的原生语言。每次朗读使用同一份音色参考。"),
                     true,
                 )
-                .child(selection(
-                    "qwen-voice",
-                    locked,
-                    voices(
-                        if form.setup.is_none() {
-                            &self.inputs.voice_language
-                        } else {
-                            ""
-                        },
-                        &chosen.voice,
-                    )
-                    .collect::<Vec<_>>(),
-                    chosen.voice.clone(),
-                    |s, id, w, cx| s.choose_qwen(w, cx, |v| v.voice = id),
-                    cx,
-                )),
+                .child(
+                    line()
+                        .w(px(inputs::FIELD_WIDTH))
+                        .gap_1()
+                        .child(inputs::picker(
+                            "qwen-voice".into(),
+                            if !pending {
+                                inputs::FIELD_WIDTH - 66.
+                            } else {
+                                inputs::FIELD_WIDTH
+                            },
+                            locked,
+                            voices(
+                                if form.setup.is_none() {
+                                    &self.inputs.voice_language
+                                } else {
+                                    ""
+                                },
+                                &chosen.voice,
+                            )
+                            .collect::<Vec<_>>(),
+                            chosen.voice.clone(),
+                            |s, id, w, cx| s.choose_qwen(w, cx, |v| v.voice = id),
+                            cx,
+                        ))
+                        .when(!pending, |d| d.child(self.base_speed(read, locked, cx))),
+                ),
             )
             .child(
                 setting(

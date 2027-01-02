@@ -214,6 +214,15 @@ pub fn apply_translate_voice_override(settings: &mut AppSettings) -> Option<Stri
     Some(voice)
 }
 
+/// Backends use 0.5 for normal speed. The UI and persisted overrides use percent.
+pub fn normalized_rate(percent: u16) -> f32 {
+    percent as f32 / 200.
+}
+
+pub fn speed_percent(rate: f32) -> u16 {
+    (rate * 200.).round() as u16
+}
+
 /// Each provider stores its own normalized rate and volume. Compact system
 /// voices use a pitch multiplier, while Edge uses a separate Hz offset.
 pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
@@ -277,6 +286,16 @@ pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
         _ => return crate::tts::reading::builtin_voice_request(settings, text),
     };
 
+    let rate = if settings.tts_model_speeds.is_empty() {
+        rate
+    } else {
+        settings
+            .tts_model_speeds
+            .get(&translate_voice_key(settings))
+            .copied()
+            .map(normalized_rate)
+            .or(rate)
+    };
     TtsRequest {
         text,
         voice: (!voice.trim().is_empty()).then(|| voice.to_owned()),

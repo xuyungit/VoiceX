@@ -235,6 +235,39 @@ pub struct ReadingVoices {
     pub languages: BTreeMap<String, String>,
     pub translations: BTreeMap<String, String>,
     pub summaries: BTreeMap<String, String>,
+    /// Voice IDs are local to the model and (for cloud voices) its connection.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub speeds: BTreeMap<String, VoiceSpeed>,
+}
+
+/// Absolute percentages. A stored 100 stays at 1x even when the parent changes.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct VoiceSpeed {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub general: Option<u16>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub languages: BTreeMap<String, u16>,
+}
+
+impl VoiceSpeed {
+    pub fn resolve(&self, language: &str) -> Option<u16> {
+        self.languages.get(language).copied().or(self.general)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.general.is_none() && self.languages.is_empty()
+    }
+}
+
+impl ReadingVoices {
+    pub fn set_speed(&mut self, voice: String, speed: VoiceSpeed) {
+        if speed.is_empty() {
+            self.speeds.remove(&voice);
+        } else {
+            self.speeds.insert(voice, speed);
+        }
+    }
 }
 
 // Older releases shared a catalogue key between sizes of the same model.
@@ -645,6 +678,9 @@ pub struct AppSettings {
     pub tts_translate_target_language: String,
     pub tts_translate_max_chars: usize,
     pub tts_translate_prompt_template: String,
+    /// Model defaults shared across connections. Unset models keep their legacy engine rate.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tts_model_speeds: BTreeMap<String, u16>,
     /// Active catalogues. Account-specific choices move with their service binding.
     pub tts_voice_preferences: BTreeMap<String, ReadingVoices>,
     /// Empty on fresh profiles. Anchors old overrides, including saved connections.
@@ -1056,6 +1092,7 @@ impl Default for AppSettings {
             tts_translate_target_language: "en".to_string(),
             tts_translate_max_chars: LIMITS.default_translate_max_chars,
             tts_translate_prompt_template: DEFAULT_PROMPTS["ttsTranslate"]["zh"].to_string(),
+            tts_model_speeds: BTreeMap::new(),
             tts_voice_preferences: BTreeMap::new(),
             tts_legacy_voice_target: String::new(),
             tts_translate_voice_overrides: BTreeMap::new(),

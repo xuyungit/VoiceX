@@ -539,7 +539,8 @@ pub enum Edit {
     NeuTts(crate::tts::neutts::Selection),
     QwenTts(crate::tts::qwen_mlx::Selection),
     Voice(Engine, String),
-    Rate(Engine, f32),
+    Rate(String, u16),
+    VoiceSpeed(crate::reading::SpeedEdit),
     RatePolicy(Engine, u64, voicex_core::settings::services::SavedRates),
     Volume(Engine, f32),
     Seed(voicex_core::settings::SeedTtsModel),
@@ -907,23 +908,39 @@ impl Edit {
                     .change_rate_policy(engine.id(), &rates)
                     .map_err(|_| changed)?;
             }
-            Self::Rate(engine, rate) => {
+            Self::VoiceSpeed(edit) => {
+                edit.validate(settings)?;
+                settings
+                    .tts_voice_preferences
+                    .entry(edit.key)
+                    .or_default()
+                    .set_speed(edit.voice, edit.speed);
+            }
+            Self::Rate(key, percent) => {
+                let Some(engine) = Engine::from_settings(settings)
+                    .filter(|_| key == crate::tts::voice::translate_voice_key(settings))
+                else {
+                    return Err(tr("朗读模型已切换，请重新编辑").into());
+                };
+                let rate = crate::tts::voice::normalized_rate(percent);
                 settings.prepare_rate_edit(engine.id());
                 match engine {
+                    // Multi-model providers keep the engine value as a baseline for
+                    // untouched models, including legacy connection preferences.
+                    Engine::Aliyun
+                    | Engine::Volcengine
+                    | Engine::Deepgram
+                    | Engine::QwenMlx
+                    | Engine::OpenAi
+                    | Engine::Gemini => {
+                        settings.tts_model_speeds.insert(key, percent);
+                    }
                     #[cfg(target_os = "macos")]
                     Engine::System => settings.system_tts_rate = rate,
                     Engine::Edge => settings.edge_tts_rate = rate,
-                    Engine::Volcengine => settings.volc_tts_rate = rate,
-                    Engine::Aliyun => settings.aliyun_tts_rate = rate,
-                    Engine::OpenAi => settings.openai_tts_rate = rate,
                     Engine::AssemblyAi => settings.assemblyai_tts_rate = rate,
-                    Engine::Deepgram => settings.deepgram_tts_rate = rate,
                     Engine::Azure => settings.azure_tts_rate = rate,
-                    Engine::QwenMlx => {
-                        settings.qwen_tts_speed_percent = (rate * 200.).round() as u16
-                    }
                     Engine::NeuTts => settings.neutts_rate = rate,
-                    Engine::Gemini => settings.gemini_tts_rate = rate,
                     Engine::Mimo => settings.mimo_tts_rate = rate,
                     Engine::DeepSeek => settings.deepseek_tts_rate = rate,
                 }
@@ -1004,6 +1021,7 @@ pub struct Panel {
     pub voices: Option<Vec<TtsVoice>>,
     pub voice_language: String,
     pub show_all_voices: bool,
+    pub show_speeds: bool,
     pub summary_voice_language: String,
     pub voice_error: Option<String>,
     pub loading: Option<Engine>,
@@ -1062,6 +1080,7 @@ impl Panel {
             self.voices = None;
             self.voice_language.clear();
             self.show_all_voices = false;
+            self.show_speeds = false;
             self.summary_voice_language.clear();
             self.voice_error = None;
             self.loading = None;
@@ -1128,6 +1147,7 @@ pub enum Action {
     ResolveShortcut(u64, Decision),
     PreviewVoice,
     PreviewLanguage(ReadKind, String),
+    PreviewSpeed(crate::reading::SpeedEdit, String),
     LoadVoices,
     RefreshVoices,
     CachedVoices(u64, Engine, Vec<TtsVoice>),
@@ -1566,6 +1586,9 @@ impl Lab {
                 }
                 self.leave_controls(cx)?;
             }
+            PreviewSpeed(edit, lang) if idle && pane.page == Page::Reading => {
+                self.preview_speed(edit, lang, cx)?
+            }
             PreviewLanguage(kind, lang) if idle && pane.page == Page::Reading => {
                 self.preview_language(kind, lang, cx)?
             }
@@ -1666,7 +1689,11 @@ impl Lab {
             }
             Save(edit)
                 if pane.settings.is_some()
-                    && (idle || (!pane.blocked() && matches!(edit, Edit::HudTransparent(_)))) =>
+                    && (idle
+                        || !pane.blocked()
+                            && (matches!(edit, Edit::HudTransparent(_))
+                                || stage == Stage::Active(Source::Reading)
+                                    && matches!(edit, Edit::VoiceSpeed(_)))) =>
             {
                 if let Some(settings) = &pane.settings
                     && let Some((request, binding)) = edit.shortcut_to_activate(settings)

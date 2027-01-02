@@ -3999,3 +3999,136 @@ async fn seed_filter_and_editable_language_rows_are_independent(cx: &mut TestApp
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+async fn speed_editor_previews_without_saving_and_keeps_automatic_matching(
+    cx: &mut TestAppContext,
+) {
+    use voicex_core::settings::SeedTtsModel;
+    let mut s = AppSettings {
+        tts_provider_type: "volcengine".into(),
+        volc_tts_model: SeedTtsModel::V3,
+        ..Default::default()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Reading, &s);
+    shell.update(cx, |shell, cx| {
+        shell.inputs.voices = Some(crate::reading::routing::inventory(
+            crate::reading::Engine::Volcengine,
+            &s,
+        ));
+        shell.voice_pickers = None;
+        cx.notify();
+    });
+    click(cx, handle, "speed-Read-zh");
+    click(cx, handle, "speed-130");
+    click(cx, handle, "speed-preview");
+    let Event::Inputs(Action::PreviewSpeed(edit, lang)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!((lang.as_str(), edit.speed.general), ("zh", Some(130)));
+    click(cx, handle, "speed-scope");
+    click_menu_row(cx, handle, "popup-menu", 2usize);
+    click(cx, handle, "speed-general");
+    click(cx, handle, "speed-115");
+    click(cx, handle, "speed-apply");
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    edit.apply(&mut s).unwrap();
+    let key = crate::tts::voice::translate_voice_key(&s);
+    let rule = &s.tts_voice_preferences[&key];
+    assert!(rule.languages.is_empty());
+    let speed = &rule.speeds[&s.volc_tts_speaker_v3];
+    assert_eq!(speed.resolve("zh"), Some(130));
+    assert_eq!(speed.resolve("en"), Some(115));
+}
+
+#[test]
+fn model_speed_edits_do_not_change_the_other_seed_model_or_legacy_baseline() {
+    use crate::tts::voice::voice_request;
+    use voicex_core::settings::SeedTtsModel;
+    let mut s = AppSettings {
+        tts_provider_type: "volcengine".into(),
+        volc_tts_model: SeedTtsModel::V3,
+        volc_tts_rate: 0.55,
+        ..Default::default()
+    };
+    let rate = |s: &AppSettings| voice_request(s, String::new()).rate;
+    let set = |s: &mut AppSettings, r| {
+        Edit::Rate(crate::tts::voice::translate_voice_key(s), r)
+            .apply(s)
+            .unwrap()
+    };
+    set(&mut s, 130);
+    assert_eq!(rate(&s), Some(0.65));
+    s.volc_tts_model = SeedTtsModel::V2;
+    assert_eq!(rate(&s), Some(0.55));
+    set(&mut s, 100);
+    assert_eq!(rate(&s), Some(0.5));
+    s.volc_tts_model = SeedTtsModel::V3;
+    assert_eq!(rate(&s), Some(0.65));
+}
+
+#[gpui_kit::test]
+async fn voice_speed_pin_reset_and_removal_leave_the_language_mapping_intact(
+    cx: &mut TestAppContext,
+) {
+    let mut s = AppSettings {
+        tts_provider_type: "edge".into(),
+        ..Default::default()
+    };
+    let id = "en-US-JennyNeural";
+    let key = "edge";
+    s.tts_voice_preferences
+        .entry(key.into())
+        .or_default()
+        .languages
+        .insert("en".into(), id.into());
+    for (i, button) in [
+        "speed-apply",
+        "speed-inherit",
+        "speed-apply",
+        "remove-speed-en-US-JennyNeural-",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (window, shell, rx) = mount(cx, Page::Reading, &s);
+        shell.update(cx, |shell, cx| {
+            shell.inputs.voices = Some(crate::reading::routing::edge_presets());
+            shell.voice_pickers = None;
+            cx.notify();
+        });
+        if i == 3 {
+            click(cx, window, "show-speeds");
+        } else {
+            click(cx, window, "speed-Read-en");
+        }
+        if i == 0 {
+            click(cx, window, "speed-plus");
+            cx.update_window(window.into(), |_, w, cx| {
+                w.press("escape", cx);
+                w.render_frame(cx);
+                assert!(w.try_find("speed-apply").is_none());
+            })
+            .unwrap();
+            assert!(rx.is_empty());
+            click(cx, window, "speed-Read-en");
+        }
+        click(cx, window, button);
+        if i == 1 {
+            click(cx, window, "speed-apply");
+        }
+        let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        edit.apply(&mut s).unwrap();
+        let prefs = &s.tts_voice_preferences[key];
+        assert_eq!(prefs.languages["en"], id);
+        if i % 2 == 0 {
+            assert_eq!(prefs.speeds[id].general, Some(100));
+        } else {
+            assert!(prefs.speeds.is_empty());
+        }
+    }
+}

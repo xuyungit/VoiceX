@@ -233,6 +233,20 @@ pub fn build_render_request(
         }
     }
 
+    let translated = if let LlmMode::Translate {
+        target_language, ..
+    } = &options.llm
+    {
+        if let Some(target) = target_language.as_deref().filter(|t| !t.trim().is_empty()) {
+            effective.tts_translate_target_language = target.to_owned();
+        }
+        if voice.is_none() {
+            super::voice::apply_translate_voice_override(&mut effective);
+        }
+        true
+    } else {
+        false
+    };
     if let Some(voice) = voice {
         *provider_voice_slot(&mut effective) = voice.to_string();
     }
@@ -258,6 +272,23 @@ pub fn build_render_request(
         }
         // `voice_request` stores normalized rate where 0.5 == 1.0x.
         request.rate = Some((speed * 0.5).clamp(0.25, 1.0));
+    } else if let Some(speed) = effective
+        .tts_voice_preferences
+        .get(&super::voice::translate_voice_key(&effective))
+        .and_then(|prefs| prefs.speeds.get(request.voice.as_deref()?))
+    {
+        let lang = if translated {
+            Some(super::reading::speech_language(
+                &effective.tts_translate_target_language,
+            ))
+        } else if speed.languages.is_empty() {
+            None
+        } else {
+            super::language::detect(&request.text)
+        };
+        if let Some(percent) = speed.resolve(lang.unwrap_or_default()) {
+            request.rate = Some(super::voice::normalized_rate(percent));
+        }
     }
 
     Ok((effective, request))
@@ -858,6 +889,42 @@ mod tests {
             resolve_tts_provider(&settings, Some("volcengine")).unwrap(),
             "volcengine"
         );
+    }
+
+    #[test]
+    fn exports_follow_spoken_language_and_respect_explicit_speed() {
+        let mut s = AppSettings {
+            tts_provider_type: "edge".into(),
+            edge_tts_voice: "sample".into(),
+            ..Default::default()
+        };
+        let speed = s
+            .tts_voice_preferences
+            .entry("edge".into())
+            .or_default()
+            .speeds
+            .entry("sample".into())
+            .or_default();
+        speed.general = Some(115);
+        speed.languages.insert("zh".into(), 130);
+        let rate = |options: &RenderOptions, text: &str| {
+            build_render_request(&s, options, text.into())
+                .unwrap()
+                .1
+                .rate
+        };
+        let mut options = RenderOptions::default();
+        assert_eq!(rate(&options, "这是今天的会议通知。"), Some(0.65));
+        assert_eq!(rate(&options, "42"), Some(0.575));
+        options.llm = LlmMode::Translate {
+            provider_key: None,
+            model: None,
+            source_language: None,
+            target_language: Some("zh-TW".into()),
+        };
+        assert_eq!(rate(&options, "Today is Monday."), Some(0.65));
+        options.speed = Some(0.9);
+        assert_eq!(rate(&options, "Today is Monday."), Some(0.45));
     }
 
     #[test]

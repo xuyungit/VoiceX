@@ -69,16 +69,31 @@ impl Shell {
                 tr("同一语言的声线一起下载。开启匹配后会按朗读语言选择。"),
                 true,
             )
-            .child(selection(
-                "neu-main",
-                locked,
-                local::voices()
-                    .filter(|(lang, v)| filter.is_empty() || *lang == filter || v.id == chosen.main)
-                    .map(preset),
-                chosen.main.clone(),
-                |s, id, w, cx| s.choose_neu(w, cx, |v| v.main = id),
-                cx,
-            )),
+            .child(
+                line()
+                    .w(px(inputs::FIELD_WIDTH))
+                    .gap_1()
+                    .child(inputs::picker(
+                        "neu-main".into(),
+                        if form.setup.is_none() && form.neu.is_none() {
+                            inputs::FIELD_WIDTH - 66.
+                        } else {
+                            inputs::FIELD_WIDTH
+                        },
+                        locked,
+                        local::voices()
+                            .filter(|(lang, v)| {
+                                filter.is_empty() || *lang == filter || v.id == chosen.main
+                            })
+                            .map(preset),
+                        chosen.main.clone(),
+                        |s, id, w, cx| s.choose_neu(w, cx, |v| v.main = id),
+                        cx,
+                    ))
+                    .when(form.setup.is_none() && form.neu.is_none(), |d| {
+                        d.child(self.base_speed(read, locked, cx))
+                    }),
+            ),
         );
         if chosen.language().is_ok_and(local::bilingual) {
             let label = tr("英文使用独立声线");

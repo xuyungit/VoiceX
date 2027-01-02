@@ -22,6 +22,7 @@ fn speak(
     assert!(!settings.tts_translate_copy_to_clipboard);
     let request = Request {
         language: None,
+        preview: None,
         repeat: None,
         target: Some(SelectionTarget::Foreground),
         id: 1,
@@ -270,6 +271,7 @@ fn summary_uses_the_clipboard_once_after_an_eligible_selection_miss() {
     let slot = SessionSlot::default();
     let request = Request {
         language: None,
+        preview: None,
         repeat: None,
         target: Some(SelectionTarget::Foreground),
         id: 1,
@@ -531,6 +533,7 @@ fn repeat_uses_only_the_current_script_and_skips_reselection_and_processing() {
         source: ReadingSource::Clipboard,
     };
     Request {
+        preview: None,
         repeat: Some(repeat),
         language: Some("ja".into()),
         target: Some(SelectionTarget::BeforeTrayMenu),

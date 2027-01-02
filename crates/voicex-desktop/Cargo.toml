@@ -20,6 +20,8 @@ http = "1"
 tokio = { version = "1", features = ["test-util"] }
 
 [dependencies]
+whatlang = "0.16.4"
+whichlang = "0.1.1"
 tinyasr = "=0.1.0"
 mp3lame-encoder = "0.2.4"
 wsola = "0.3"

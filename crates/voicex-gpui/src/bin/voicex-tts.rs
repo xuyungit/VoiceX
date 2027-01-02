@@ -272,8 +272,8 @@ fn run() -> Result<(), String> {
 
     let settings = load_app_settings(db_path, quiet)?;
     // Do not send a local-only request to a cleanup service before detecting unsupported export.
-    let (effective_settings, mut request) =
-        build_render_request(&settings, &options, String::new())?;
+    let (effective_settings, mut request) = build_render_request(&settings, &options, raw_text)?;
+    let raw_text = std::mem::take(&mut request.text);
 
     let prepared_text = match resolve_llm_stage(&settings, &options.llm)? {
         Some((llm_config, prompt)) => {

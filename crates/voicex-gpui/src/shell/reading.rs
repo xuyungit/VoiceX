@@ -1,6 +1,7 @@
 mod local;
 mod neutts;
 mod qwen;
+mod speed;
 use super::inputs::{group, hint, line, panel, section, setting};
 use super::*;
 use crate::i18n::tr;
@@ -771,14 +772,13 @@ impl Shell {
             let extra =
                 policy.saved.pinned.contains(l) || (custom && !p.common.iter().any(|v| v == l));
             let missing = self.missing_voice_files(read, ReadKind::Read, l, cx);
-            let issue = policy
-                .resolve(
-                    ReadKind::Read,
-                    l,
-                    self.inputs.voices.as_deref().unwrap_or_default(),
-                    false,
-                )
-                .issue;
+            let choice = policy.resolve(
+                ReadKind::Read,
+                l,
+                self.inputs.voices.as_deref().unwrap_or_default(),
+                false,
+            );
+            let blocked = locked || choice.issue.and_then(Issue::blocked_label).is_some();
             body = body
                 .child(
                     inputs::row_base(cx, true)
@@ -798,13 +798,19 @@ impl Shell {
                                 .gap_1()
                                 .w(px(inputs::FIELD_WIDTH))
                                 .child(p.scoped(Some(l), locked, cx))
+                                .child(self.speed_chip(
+                                    read,
+                                    choice.id,
+                                    l,
+                                    format!("speed-Read-{l}"),
+                                    blocked,
+                                    cx,
+                                ))
                                 .child(self.sample_button(
                                     format!("sample-language-{l}").into(),
                                     ReadKind::Read,
                                     l,
-                                    locked
-                                        || missing.is_some()
-                                        || issue.and_then(Issue::blocked_label).is_some(),
+                                    blocked || missing.is_some(),
                                     cx,
                                 ))
                                 .when(extra || custom, |d| {
@@ -814,13 +820,21 @@ impl Shell {
                                     } else {
                                         tr("恢复自动")
                                     };
+                                    let label = if policy.saved.speeds.contains_key(choice.id) {
+                                        tr_format!(
+                                            "{label}，保留已设语速",
+                                            "{label} and keep custom speeds"
+                                        )
+                                    } else {
+                                        label.to_owned()
+                                    };
                                     let b = Button::new(gpui_kit::SharedString::from(format!(
                                         "clear-voice-{l}"
                                     )))
                                     .small()
                                     .ghost()
                                     .disabled(locked)
-                                    .tooltip(label)
+                                    .tooltip(label.clone())
                                     .accessibility_label(label)
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         if extra {
@@ -840,7 +854,7 @@ impl Shell {
                         ),
                 )
                 .children(missing)
-                .when_some(issue, |d, issue| d.child(hint(cx, issue.message())));
+                .when_some(choice.issue, |d, issue| d.child(hint(cx, issue.message())));
         }
         if can_expand {
             body = body.child(
@@ -914,7 +928,23 @@ impl Shell {
                 };
                 let mut parts = vec![engine.label().to_owned(), voice];
                 if let Some(rate) = request.rate {
-                    parts.push(format!("{:.2}×", rate * 2.));
+                    let speed = policy.saved.speeds.get(id);
+                    let variable = (policy.automatic
+                        || kind == ReadKind::Summary && !policy.saved.summaries.is_empty())
+                        && !policy.saved.speeds.is_empty()
+                        || speed.is_some_and(|s| !s.languages.is_empty());
+                    if locale.is_none() && variable {
+                        parts.push(tr("语速随语言").into());
+                    } else {
+                        let lang = locale
+                            .map(crate::tts::reading::speech_language)
+                            .unwrap_or_default();
+                        let actual = speed
+                            .and_then(|s| s.resolve(lang))
+                            .map(crate::tts::voice::normalized_rate)
+                            .unwrap_or(rate);
+                        parts.push(format!("{:.2}×", actual * 2.));
+                    }
                 }
                 let volume = if engine.id() == "system" && !id.is_empty() {
                     Some(read.system_volume)
@@ -1034,7 +1064,20 @@ impl Shell {
                 .flex_col()
                 .gap_1()
                 .w(px(inputs::FIELD_WIDTH))
-                .child(row.child(action))
+                .child(
+                    row.child(if translation {
+                        self.task_speed(
+                            read,
+                            ReadKind::Translate,
+                            &read.target,
+                            locked || waiting,
+                            cx,
+                        )
+                    } else {
+                        self.base_speed(read, locked || waiting, cx)
+                    })
+                    .child(action),
+                )
                 .when_some(
                     form.custom.as_ref().filter(|_| form.manual[index]),
                     |d, fields| {
@@ -1155,6 +1198,93 @@ impl Shell {
             } else {
                 body = body.child(hint(cx, tr("请选择朗读引擎")));
             }
+            if let Some(engine) = read.engine.filter(|e| {
+                form.setup.is_none() && e.available() && form.qwen.is_none() && form.neu.is_none()
+            }) {
+                if let Some(rate) = plan.request.rate {
+                    let (range, help) = speed::limits(engine, read);
+                    let speed = crate::tts::voice::speed_percent(rate);
+                    body = body.child(self.speech_value(
+                        "rate",
+                        (tr("默认语速"), help),
+                        speed::label(speed),
+                        (*range.start() as i32 / 5)..=(*range.end() as i32 / 5),
+                        i32::from(speed) / 5,
+                        if engine == Engine::QwenMlx { 24 } else { 20 },
+                        |i| Edit::Rate(read.voice_key.clone(), (i * 5) as u16),
+                        locked,
+                        cx,
+                    ));
+                }
+                if let (Some(rates), Some(rate)) = (&read.saved_rates, plan.request.rate) {
+                    use gpui_kit::component::WindowExt;
+                    use voicex_core::settings::services::SavedRates;
+                    let (message, action, values, title) = match rates {
+                        SavedRates::Different(values) => (
+                            tr("旧版连接语速仅用于尚未单独调整的模型"),
+                            tr("统一旧版语速"),
+                            values,
+                            tr_format!(
+                                "统一为 {:.2}×？",
+                                "Use {:.2}× for all connections?",
+                                registry
+                                    .bindings
+                                    .get(&format!("tts:{}", engine.id()))
+                                    .and_then(|bound| values.iter().find(|(id, _)| id == bound))
+                                    .map_or(rate, |(_, v)| *v)
+                                    * 2.
+                            ),
+                        ),
+                        SavedRates::Backup(values) => (
+                            tr("已统一旧版连接语速"),
+                            tr("恢复原语速"),
+                            values,
+                            tr("恢复各连接原来的语速？").to_string(),
+                        ),
+                    };
+                    let details = values
+                        .iter()
+                        .filter_map(|(id, rate)| {
+                            registry.get(id).map(|a| {
+                                format!("{}  ·  {:.2}×", services::label(a, registry), rate * 2.)
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let edit = Edit::RatePolicy(engine, registry.revision, rates.clone());
+                    body = body.child(
+                        line().flex_wrap().pb_2().child(hint(cx, message)).child(
+                            Button::new("rate-policy")
+                                .small()
+                                .ghost()
+                                .disabled(locked)
+                                .label(action)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    let (title, details, edit, bus) = (
+                                        title.clone(),
+                                        details.clone(),
+                                        edit.clone(),
+                                        s.bus.clone(),
+                                    );
+                                    w.open_alert_dialog(cx, move |d, _, _| {
+                                        let (bus, edit) = (bus.clone(), edit.clone());
+                                        d.confirm()
+                                            .title(title.clone())
+                                            .description(details.clone())
+                                            .ok_text(action)
+                                            .cancel_text(tr("取消"))
+                                            .on_ok(move |_, _, _| {
+                                                let _ = bus.try_send(Event::Inputs(Action::Save(
+                                                    edit.clone(),
+                                                )));
+                                                true
+                                            })
+                                    });
+                                })),
+                        ),
+                    );
+                }
+            }
             if selected == Some(Engine::NeuTts) {
                 body = self.neutts_controls(body, read, locked, cx);
             } else if selected == Some(Engine::QwenMlx) {
@@ -1232,6 +1362,9 @@ impl Shell {
                 }
                 if form.neu.is_none() {
                     body = self.voice_rules(body, read, locked, cx);
+                    if !say || !read.policy.saved.speeds.is_empty() {
+                        body = self.speed_list(body, read, locked, cx);
+                    }
                 }
                 body = body.when_some(form.instruction.as_ref(), |d, f| {
                     d.child(
@@ -1248,100 +1381,6 @@ impl Shell {
                         ),
                     )
                 });
-                if let Some(rate) = plan.request.rate {
-                    let local = tr("在本机调整播放速度，保留原音调。");
-                    let (range, help) = match engine {
-                        Engine::NeuTts | Engine::Gemini | Engine::Mimo | Engine::DeepSeek => {
-                            (crate::tts::PLAYBACK_SPEED, local)
-                        }
-                        Engine::QwenMlx => (0.8..=1.5, local),
-                        Engine::AssemblyAi | Engine::OpenAi => (0.5..=2., local),
-                        Engine::Deepgram if read.deepgram == DeepgramTtsModel::Aura2 => {
-                            (0.5..=2., local)
-                        }
-                        Engine::Deepgram => {
-                            (0.5..=2., tr("合成时先调到最接近的语速，再由本机微调。"))
-                        }
-                        _ => (0.5..=2., tr("在合成时调整语速。")),
-                    };
-                    const STEPS_PER_X: f32 = 20.;
-                    let steps = |speed: f32| (speed * STEPS_PER_X).round() as i32;
-                    let speed = rate * 2.;
-                    body = body.child(self.speech_value(
-                        "rate",
-                        (tr("语速"), help),
-                        format!("{speed:.2}×"),
-                        steps(*range.start())..=steps(*range.end()),
-                        steps(speed),
-                        steps(if engine == Engine::QwenMlx { 1.2 } else { 1. }),
-                        |i| Edit::Rate(engine, i as f32 / (2. * STEPS_PER_X)),
-                        locked,
-                        cx,
-                    ));
-                }
-                if let (Some(rates), Some(rate)) = (&read.saved_rates, plan.request.rate) {
-                    use gpui_kit::component::WindowExt;
-                    use voicex_core::settings::services::SavedRates;
-                    let (message, action, values, title) = match rates {
-                        SavedRates::Different(values) => (
-                            tr("不同连接已保存不同语速"),
-                            tr("统一为当前语速"),
-                            values,
-                            tr_format!(
-                                "统一为 {:.2}×？",
-                                "Use {:.2}× for all connections?",
-                                rate * 2.
-                            ),
-                        ),
-                        SavedRates::Backup(values) => (
-                            tr("已统一此引擎的语速"),
-                            tr("恢复原语速"),
-                            values,
-                            tr("恢复各连接原来的语速？").to_string(),
-                        ),
-                    };
-                    let details = values
-                        .iter()
-                        .filter_map(|(id, rate)| {
-                            registry.get(id).map(|a| {
-                                format!("{}  ·  {:.2}×", services::label(a, registry), rate * 2.)
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let edit = Edit::RatePolicy(engine, registry.revision, rates.clone());
-                    body = body.child(
-                        line().flex_wrap().pb_2().child(hint(cx, message)).child(
-                            Button::new("rate-policy")
-                                .small()
-                                .ghost()
-                                .disabled(locked)
-                                .label(action)
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    let (title, details, edit, bus) = (
-                                        title.clone(),
-                                        details.clone(),
-                                        edit.clone(),
-                                        s.bus.clone(),
-                                    );
-                                    w.open_alert_dialog(cx, move |d, _, _| {
-                                        let (bus, edit) = (bus.clone(), edit.clone());
-                                        d.confirm()
-                                            .title(title.clone())
-                                            .description(details.clone())
-                                            .ok_text(action)
-                                            .cancel_text(tr("取消"))
-                                            .on_ok(move |_, _, _| {
-                                                let _ = bus.try_send(Event::Inputs(Action::Save(
-                                                    edit.clone(),
-                                                )));
-                                                true
-                                            })
-                                    });
-                                })),
-                        ),
-                    );
-                }
                 let pitch_label = (tr("音调"), tr("提高或降低当前音色的音调。"));
                 if engine == Engine::Volcengine && read.seed == SeedTtsModel::V3 {
                     body = body.child(self.speech_value(
@@ -1626,6 +1665,13 @@ impl Shell {
                             .gap_1()
                             .w(px(inputs::FIELD_WIDTH))
                             .child(p.scoped(None, locked || waiting, cx))
+                            .child(self.task_speed(
+                                read,
+                                ReadKind::Summary,
+                                &p.summary_locale,
+                                locked || waiting,
+                                cx,
+                            ))
                             .child(self.sample_button(
                                 "sample-summary".into(),
                                 ReadKind::Summary,

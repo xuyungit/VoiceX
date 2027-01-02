@@ -99,7 +99,7 @@ fn route(input: &str) -> &'static str {
     "und"
 }
 
-pub(super) fn detect(text: &str) -> Option<&'static str> {
+pub fn detect(text: &str) -> Option<&'static str> {
     Some(match route(text) {
         "eng" => "en",
         "cmn" => "zh",

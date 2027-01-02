@@ -1107,6 +1107,13 @@ mod tests {
             .or_default()
             .summaries
             .insert("ja".into(), "marin".into());
+        s.tts_voice_preferences
+            .entry("openai".into())
+            .or_default()
+            .speeds
+            .entry("cedar".into())
+            .or_default()
+            .general = Some(120);
         switch(&mut s, 1);
         assert!(!s.tts_voice_preferences.contains_key("openai"));
         assert_eq!(s.openai_tts_rate, 0.65);
@@ -1136,6 +1143,10 @@ mod tests {
         assert_eq!(s.openai_tts_rate, 0.65);
         assert_eq!(s.openai_tts_voice, "cedar");
         assert_eq!(s.tts_voice_preferences["openai"].summaries["ja"], "marin");
+        assert_eq!(
+            s.tts_voice_preferences["openai"].speeds["cedar"].general,
+            Some(120)
+        );
         assert_eq!(s.openai_tts_volume, 0.7);
     }
 

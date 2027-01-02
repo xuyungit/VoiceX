@@ -10104,6 +10104,8 @@ dependencies = [
  "urlencoding",
  "uuid",
  "voicex-core",
+ "whatlang",
+ "whichlang",
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-sys 0.59.0",
@@ -10164,8 +10166,6 @@ dependencies = [
  "voicex-desktop",
  "voicex-sync-protocol",
  "voicex-sync-server",
- "whatlang",
- "whichlang",
  "windows 0.62.2",
  "windows-sys 0.59.0",
 ]

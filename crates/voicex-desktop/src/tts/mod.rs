@@ -37,6 +37,7 @@ pub mod qwen_mlx;
 pub mod summary;
 mod tempo;
 pub use tempo::PLAYBACK_SPEED;
+pub mod language;
 pub mod voice;
 pub mod volcengine;
 
